@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [0.2.0] - Unreleased
+
+### Added
+- SQL dialects: `generic`, `postgres`, `mysql`, `sqlite`, `sqlserver` (`--dialect`).
+- Nullability inference: columns without nulls are emitted as `NOT NULL` / non-optional fields.
+- CLI options `--format`, `--table-name`, `--delimiter`, `--null`, `--trim`, `--output`, and
+  reading from stdin with `-`. `.tsv` files default to tab-delimited.
+- DATETIME accepts the ISO-8601 `T` separator and fractional seconds.
+- Public `Schema`, `Column`, `InferenceOptions`, `ColumnInferrer` and `Error` types.
+- CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.
+
+### Changed
+- Input is streamed in bounded, parallel batches instead of being loaded into memory.
+- String lengths are measured in characters instead of bytes.
+- Values with leading zeros (such as ZIP codes) are inferred as text, not numbers.
+- `NaN`, `inf` and overflowing numbers are no longer inferred as `FLOAT`.
+- Header names are trimmed; blank and duplicate names are made unique.
+- Generated SQL ends with a trailing newline, and identifiers have embedded quotes escaped.
+- SQLModel output: valid Python identifiers mapped to the original column names, explicit
+  `__tablename__`, only the imports needed, and `pydantic.NaiveDatetime` for timestamps.
+- `--pk-column` naming a missing or nullable column is now an error, as is a `--pk-create` name
+  that collides with an existing column (previously that column was silently dropped).
+- `infer_schema` returns `Result<Schema, Error>`; `generate_sql` takes a `Schema` and a `Dialect`;
+  `generate_sqlmodel_python` is renamed to `generate_sqlmodel` and returns a `Result`.
+
+### Fixed
+- Panic when converting table names that start with a non-ASCII character.
+- Errors exit with a non-zero status and a message, without a debug dump.
+
+## [0.1.0]
+
+- Initial release.

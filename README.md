@@ -1,58 +1,62 @@
-# CSV to SQL Schema Inference and DDL Generator
+# csv-sql-inference
 
-A command-line tool written in Rust that infers SQL data types from a CSV file and generates a `CREATE TABLE` SQL DDL statement. It aims to determine the strictest possible SQL type for each column that can accommodate all its values.
+[![CI](https://github.com/claytomode/csv-sql-inference/actions/workflows/ci.yml/badge.svg)](https://github.com/claytomode/csv-sql-inference/actions/workflows/ci.yml)
 
-## features
+A fast command-line tool and Rust library that infers the strictest SQL type for every column of a
+CSV file and generates a `CREATE TABLE` statement for your database, or a Python
+[SQLModel](https://sqlmodel.tiangolo.com/) class.
 
-- infers sql types for columns: `integer`, `bigint`, `float`, `char(n)`, `varchar(n)`, `date`, `datetime`, `boolean`.
-- Determines the strictest type that fits all values in a column.
-    - e.g., a column with `1`, `2`, `3000000000` will be `BIGINT`.
-    - e.g., a column with `1`, `2.0` will be `FLOAT`.
-    - e.g., a column with `apple`, `grape` (both length 5, and not a more specific type like boolean/date etc.) will be `CHAR(5)`.
-    - e.g., a column with `apple`, `banana` (lengths 5 and 6) will be `VARCHAR(6)`.
-    - e.g., a column with `1`, `text` (different types, varying lengths if applicable) will be `VARCHAR`.
-- handles empty strings: empty strings are treated as `null` and do not influence the type inference for the non-empty values in the column. if all values in a column are empty, it defaults to `varchar(0)` (which becomes `varchar(1)` in sql due to `max(1)`).
-- Generates `CREATE TABLE` SQL DDL statements.
-- Table name is derived from the input CSV filename (e.g., `my_data.csv` becomes table `my_data`).
-- Column names are taken directly from the CSV header.
-- Utilizes parallel processing for type inference across columns using Rayon for improved performance on multi-core CPUs.
+- **Streaming:** input is read in bounded batches, so memory stays flat however large the file is.
+  Each batch is processed in parallel on all cores.
+- **Strict types:** each column gets the narrowest type that fits every value, and nullability is
+  inferred too.
+- **Several dialects:** generic SQL, PostgreSQL, MySQL/MariaDB, SQLite and SQL Server.
+- **Safe output:** identifiers are always quoted and escaped. Python field names are always valid
+  identifiers and map back to the original column names.
 
 ## Installation
 
-1.  **Ensure you have Rust and Cargo installed.**
-    If not, follow the instructions at rust-lang.org.
+Requires Rust 1.85 or newer.
 
-2.  **Clone the repository:**
-    ```bash
-    git clone <your-repository-url>
-    cd csv-sql-inference
-    ```
+```bash
+cargo install --git https://github.com/claytomode/csv-sql-inference
+```
 
-3.  **Build the project:**
-    ```bash
-    cargo build --release
-    ```
-    The executable will be located at `target/release/csv_sql_inference`.
+Or build from source:
+
+```bash
+git clone https://github.com/claytomode/csv-sql-inference
+cd csv-sql-inference
+cargo build --release   # binary at target/release/csv_sql_inference
+```
 
 ## Usage
 
-Run the tool from the command line, providing the path to your CSV file:
+```text
+csv_sql_inference [OPTIONS] <FILE>
 
-```bash
-./target/release/csv_sql_inference <path_to_csv_file>
+Arguments:
+  <FILE>  Path to the CSV file, or `-` to read from standard input
+
+Options:
+  -f, --format <FORMAT>          sql (default) | python
+  -d, --dialect <DIALECT>        generic (default) | postgres | mysql | sqlite | sqlserver
+  -t, --table-name <NAME>        Table name (default: file name without extension)
+      --delimiter <CHAR>         Field delimiter; `\t` for tab (default: tab for .tsv, else `,`)
+      --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
+      --trim                     Trim whitespace around fields before inference
+      --pk-column <COLUMN>       Python only: use an existing column as the primary key
+      --pk-create <NAME>         Python only: add an auto-generated integer primary key
+  -o, --output <PATH>            Write to a file instead of stdout
 ```
 
-or, if you've added the `target/release` directory to your path:
+The tool exits with a non-zero status and prints the reason to stderr when something is wrong:
+the file is missing, the CSV is malformed (the message gives the line), the primary key is
+invalid, and so on.
 
-```bash
-csv_sql_inference <path_to_csv_file>
-```
+### Example
 
-the generated `create table` sql statement will be printed to standard output.
-
-### example
-
-given a csv file named `products.csv`:
+`products.csv`:
 
 ```csv
 id,product_name,quantity,price,entry_date,last_updated
@@ -62,37 +66,133 @@ id,product_name,quantity,price,entry_date,last_updated
 4,grape,20000000000,0.05,2023-03-10,2024-05-04 14:20:05
 ```
 
-running the command:
-
 ```bash
-./target/release/csv_sql_inference products.csv
+csv_sql_inference products.csv
 ```
-
-would produce output similar to this (exact varchar lengths depend on the longest string in each respective column):
 
 ```sql
 CREATE TABLE "products" (
-  "id" integer,
-  "product_name" varchar(6),
-  "quantity" bigint,
-  "price" float,
-  "entry_date" varchar(12),
-  "last_updated" datetime
+  "id" INTEGER NOT NULL,
+  "product_name" VARCHAR(6) NOT NULL,
+  "quantity" BIGINT,
+  "price" FLOAT NOT NULL,
+  "entry_date" VARCHAR(12) NOT NULL,
+  "last_updated" DATETIME NOT NULL
 );
 ```
 
-**explanation of example output:**
-- `"id"`: all are integers.
-- `"product_name"`: mixed strings, so `varchar`. length determined by "orange" (6).
-- `"quantity"`: contains an empty string and a very large number. the empty string forces `varchar`. "20000000000" is 11 chars.
-- `"price"`: all are valid floats.
-- `"entry_date"`: contains "invalid-date", so it becomes `varchar`. length determined by "invalid-date" (12).
-- `"last_updated"`: all are valid datetime strings.
+- `quantity` has an empty value, so it is nullable. `20000000000` does not fit in 32 bits, so the
+  column is `BIGINT`.
+- `entry_date` contains `invalid-date`, so it falls back to `VARCHAR`.
 
-## running tests
-
-to run the unit and integration tests:
+With a dialect:
 
 ```bash
-cargo test
+csv_sql_inference products.csv --dialect postgres --table-name inventory
 ```
+
+```sql
+CREATE TABLE "inventory" (
+  "id" INTEGER NOT NULL,
+  ...
+  "price" DOUBLE PRECISION NOT NULL,
+  ...
+  "last_updated" TIMESTAMP NOT NULL
+);
+```
+
+As a SQLModel class:
+
+```bash
+csv_sql_inference products.csv --format python --pk-column id
+```
+
+```python
+from pydantic import NaiveDatetime
+from sqlmodel import Field, SQLModel
+
+
+class Products(SQLModel, table=True):
+    __tablename__ = "products"
+
+    id: int = Field(primary_key=True)
+    product_name: str = Field(max_length=6)
+    quantity: int | None = Field(default=None)
+    price: float
+    entry_date: str = Field(max_length=12)
+    last_updated: NaiveDatetime
+```
+
+## Type inference rules
+
+Every non-null value in a column must match a type for the column to get it. Types are tried from
+strictest to most general:
+
+| Type          | Matches                                                                   |
+| ------------- | ------------------------------------------------------------------------- |
+| `BOOLEAN`     | `true`, `false`, `t`, `f`, `1`, `0` (case-insensitive)                    |
+| `INTEGER`     | integers that fit in 32 bits                                              |
+| `BIGINT`      | integers that fit in 64 bits                                              |
+| `FLOAT`       | finite decimal or scientific-notation numbers (`NaN` and `inf` excluded)  |
+| `DATETIME`    | `YYYY-MM-DD HH:MM:SS[.fff]`, with a space or `T` separator                |
+| `DATE`        | `YYYY-MM-DD`                                                              |
+| `CHAR(n)`     | strings that all have exactly `n` characters                              |
+| `VARCHAR(n)`  | anything else; `n` is the longest value                                   |
+
+Notes:
+
+- **Nulls:** empty fields, plus any `--null` values, are NULL. They don't affect the type but make
+  the column nullable. Columns without nulls are `NOT NULL`.
+- **Leading zeros:** values such as `007` or ZIP code `02134` are kept as text, because a numeric
+  type would drop the zeros.
+- **Lengths** count characters, not bytes, so `café` is 4.
+- **Empty columns** (no non-null values) become `VARCHAR(1)`.
+- **Headers** are trimmed. Blank headers become `column_<n>`, and duplicate names get a numeric
+  suffix such as `id_2`.
+
+### Dialect type mapping
+
+| Inferred     | generic      | postgres           | mysql                   | sqlite    | sqlserver                    |
+| ------------ | ------------ | ------------------ | ----------------------- | --------- | ---------------------------- |
+| `INTEGER`    | `INTEGER`    | `INTEGER`          | `INT`                   | `INTEGER` | `INT`                        |
+| `BIGINT`     | `BIGINT`     | `BIGINT`           | `BIGINT`                | `INTEGER` | `BIGINT`                     |
+| `FLOAT`      | `FLOAT`      | `DOUBLE PRECISION` | `DOUBLE`                | `REAL`    | `FLOAT`                      |
+| `CHAR(n)`    | `CHAR(n)`    | `CHAR(n)`          | `CHAR(n)`¹              | `TEXT`    | `NCHAR(n)`²                  |
+| `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR(n)`       | `VARCHAR(n)`¹           | `TEXT`    | `NVARCHAR(n)`²               |
+| `DATE`       | `DATE`       | `DATE`             | `DATE`                  | `TEXT`    | `DATE`                       |
+| `DATETIME`   | `DATETIME`   | `TIMESTAMP`        | `DATETIME`              | `TEXT`    | `DATETIME2`                  |
+| `BOOLEAN`    | `BOOLEAN`    | `BOOLEAN`          | `BOOLEAN`               | `INTEGER` | `BIT`                        |
+
+¹ `CHAR` over 255 characters becomes `VARCHAR`. Strings over 16,383 characters become `LONGTEXT`.
+² Strings over 4,000 characters become `NVARCHAR(MAX)`.
+
+## Library usage
+
+```rust
+use csv_sql_inference::{generate_sql, infer_schema_with, Dialect, InferenceOptions};
+
+let options = InferenceOptions {
+    null_values: vec!["NULL".into()],
+    ..InferenceOptions::default()
+};
+let file = std::fs::File::open("products.csv")?;
+let schema = infer_schema_with(std::io::BufReader::new(file), &options)?;
+for column in &schema.columns {
+    println!("{}: {} (nullable: {})", column.name, column.sql_type, column.nullable);
+}
+println!("{}", generate_sql("products", &schema, Dialect::Postgres));
+```
+
+`ColumnInferrer` is also public if you want to feed values from another source.
+
+## Development
+
+```bash
+cargo test                                   # unit, CLI and doc tests
+cargo clippy --all-targets -- -D warnings    # lints (pedantic)
+cargo fmt --check
+cargo bench                                  # throughput benchmark
+```
+
+CI runs formatting, Clippy, tests on Linux/macOS/Windows, an MSRV check, docs and a dependency
+security audit on every push and pull request.
