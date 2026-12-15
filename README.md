@@ -196,3 +196,7 @@ cargo bench                                  # throughput benchmark
 
 CI runs formatting, Clippy, tests on Linux/macOS/Windows, an MSRV check, docs and a dependency
 security audit on every push and pull request.
+
+## License
+
+[MIT](LICENSE)

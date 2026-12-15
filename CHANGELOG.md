@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 - DATETIME accepts the ISO-8601 `T` separator and fractional seconds.
 - Public `Schema`, `Column`, `InferenceOptions`, `ColumnInferrer` and `Error` types.
 - CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.
+- MIT license.
 
 ### Changed
 - Input is streamed in bounded, parallel batches instead of being loaded into memory.
