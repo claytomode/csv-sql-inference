@@ -51,8 +51,9 @@ Options:
       --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
       --trim                     Trim whitespace around fields before inference
       --float                    Infer FLOAT instead of exact DECIMAL(p,s) for fractional numbers
-      --pk-column <COLUMN>       Python only: use an existing column as the primary key
-      --pk-create <NAME>         Python only: add an auto-generated integer primary key
+      --max-rows <N>             Read only the first N data rows (faster; later rows may not fit)
+      --pk-column <COLUMN>       Use an existing column as the primary key (`auto` picks one)
+      --pk-create <NAME>         Add an auto-generated integer primary key
   -o, --output <PATH>            Write to a file instead of stdout
 ```
 
@@ -109,6 +110,17 @@ CREATE TABLE "inventory" (
 );
 ```
 
+### Primary keys
+
+`--pk-column id` makes an existing column the primary key, and `--pk-create row_id` adds an
+auto-generated one (`GENERATED ALWAYS AS IDENTITY`, `AUTO_INCREMENT`, `AUTOINCREMENT` or
+`IDENTITY(1,1)`, depending on the dialect). Both work for SQL and Python output.
+
+`--pk-column auto` picks a column for you: one whose values are all present and distinct,
+with an integer, UUID or short text type, preferring names like `id`, `OrderID` or
+`user_key`. It prints which column it chose to stderr, or a warning if none qualifies.
+Uniqueness is checked for up to about a million rows and values up to 64 bytes.
+
 As a SQLModel class:
 
 ```bash
@@ -148,6 +160,8 @@ strictest to most general:
 | `DATETIME`    | `YYYY-MM-DD HH:MM:SS[.fff]`, with a space or `T` separator                |
 | `TIMESTAMP WITH TIME ZONE` | a `DATETIME` followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`     |
 | `DATE`        | `YYYY-MM-DD`                                                              |
+| `UUID`        | `8-4-4-4-12` hexadecimal UUIDs (case-insensitive)                          |
+| `JSON`        | valid JSON objects or arrays                                               |
 | `CHAR(n)`     | strings that all have exactly `n` characters                              |
 | `VARCHAR(n)`  | anything else; `n` is the longest value                                   |
 
@@ -201,6 +215,8 @@ CREATE TABLE "products" (
 | `CHAR(n)`    | `CHAR(n)`    | `CHAR(n)`          | `CHAR(n)`¹              | `TEXT`    | `NCHAR(n)`²                  |
 | `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR(n)`       | `VARCHAR(n)`¹           | `TEXT`    | `NVARCHAR(n)`²               |
 | `DATE`       | `DATE`       | `DATE`             | `DATE`                  | `TEXT`    | `DATE`                       |
+| `UUID`       | `UUID`       | `UUID`             | `CHAR(36)`              | `TEXT`    | `UNIQUEIDENTIFIER`           |
+| `JSON`       | `JSON`       | `JSONB`            | `JSON`                  | `TEXT`    | `NVARCHAR(MAX)`              |
 | `DATETIME`   | `DATETIME`   | `TIMESTAMP`        | `DATETIME`              | `TEXT`    | `DATETIME2`                  |
 | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMPTZ` | `DATETIME`³ | `TEXT` | `DATETIMEOFFSET` |
 | `BOOLEAN`    | `BOOLEAN`    | `BOOLEAN`          | `BOOLEAN`               | `INTEGER` | `BIT`                        |

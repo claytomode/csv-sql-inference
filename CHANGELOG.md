@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- UUID columns (`SqlType::Uuid`): `UUID` in PostgreSQL, `UNIQUEIDENTIFIER` in SQL Server,
+  `CHAR(36)` in MySQL, `uuid.UUID` in SQLModel.
+- JSON columns (`SqlType::Json`) for values that are JSON objects or arrays: `JSONB` in
+  PostgreSQL, `JSON` in MySQL, and `dict | list` with `sa_type=JSON` in SQLModel.
+- `--pk-column auto` picks a primary key: a column that is unique and never empty, preferring
+  names like `id`. Python output without a primary key suggests one in its TODO comment.
+- `--pk-column` and `--pk-create` now work for SQL output too, adding `PRIMARY KEY` or an
+  identity column for each dialect.
+- `--max-rows N` infers from only the first N rows, for huge files, and notes on stderr when
+  rows were left unread (`InferenceOptions::max_rows`, `Schema::sampled`).
+- `InferenceOptions::track_uniqueness`, `Column::unique`, `Schema::suggested_primary_key` and
+  `generate_sql_with` in the library.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
