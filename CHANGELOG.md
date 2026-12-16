@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
   names like `id`. Python output without a primary key suggests one in its TODO comment.
 - `--pk-column` and `--pk-create` now work for SQL output too, adding `PRIMARY KEY` or an
   identity column for each dialect.
+- `--max-rows N` infers from only the first N rows, for huge files, and notes on stderr when
+  rows were left unread (`InferenceOptions::max_rows`, `Schema::sampled`).
 - `InferenceOptions::track_uniqueness`, `Column::unique`, `Schema::suggested_primary_key` and
   `generate_sql_with` in the library.
 

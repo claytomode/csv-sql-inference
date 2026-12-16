@@ -52,6 +52,9 @@ pub struct InferenceOptions {
     /// Check which columns are unique, filling in [`Column::unique`]. Off by default because it
     /// makes inference noticeably slower.
     pub track_uniqueness: bool,
+    /// Read at most this many data rows. Faster on huge files, but rows after the limit may
+    /// not fit the inferred types. `None` (the default) reads everything.
+    pub max_rows: Option<u64>,
 }
 
 impl Default for InferenceOptions {
@@ -64,6 +67,7 @@ impl Default for InferenceOptions {
             prefer_float: false,
             null_values: Vec::new(),
             track_uniqueness: false,
+            max_rows: None,
         }
     }
 }
@@ -118,6 +122,13 @@ impl InferenceOptions {
         self
     }
 
+    /// Sets the most data rows to read. See [`InferenceOptions::max_rows`].
+    #[must_use]
+    pub fn with_max_rows(mut self, max_rows: Option<u64>) -> Self {
+        self.max_rows = max_rows;
+        self
+    }
+
     /// Adds a value that represents `NULL`, in addition to the empty string.
     #[must_use]
     pub fn with_null_value(mut self, value: impl Into<String>) -> Self {
@@ -166,6 +177,9 @@ pub struct Schema {
     pub columns: Vec<Column>,
     /// Number of data rows read (excluding the header).
     pub row_count: u64,
+    /// Whether reading stopped at [`InferenceOptions::max_rows`] with rows left over, so the
+    /// schema describes only a sample of the input.
+    pub sampled: bool,
 }
 
 impl Schema {
@@ -298,9 +312,16 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
     };
     let mut uniqueness = vec![initial; width];
 
+    let mut sampled = false;
     loop {
+        let remaining = options.max_rows.map_or(u64::MAX, |max| max - row_count);
+        if remaining == 0 {
+            sampled = rdr.read_record(&mut batch[0])?;
+            break;
+        }
+        let limit = usize::try_from(remaining).map_or(BATCH_SIZE, |r| r.min(BATCH_SIZE));
         let mut filled = 0;
-        while filled < BATCH_SIZE && rdr.read_record(&mut batch[filled])? {
+        while filled < limit && rdr.read_record(&mut batch[filled])? {
             filled += 1;
         }
         if filled == 0 {
@@ -329,23 +350,9 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
             );
         inferrers = merge_all(inferrers, &partial);
 
-        // Hashing runs in parallel across rows; only the set insertions are sequential.
-        let rows = &batch[..filled];
-        for (i, tracker) in uniqueness.iter_mut().enumerate() {
-            if !tracker.is_tracking() {
-                continue;
-            }
-            if rows.par_iter().any(|r| is_null(&r[i])) {
-                *tracker = Uniqueness::NotUnique;
-            } else if rows.par_iter().any(|r| r[i].len() > MAX_KEY_LEN) {
-                *tracker = Uniqueness::Unknown;
-            } else {
-                let fingerprints: Vec<u64> = rows.par_iter().map(|r| fingerprint(&r[i])).collect();
-                tracker.insert_all(&fingerprints);
-            }
-        }
+        update_uniqueness(&mut uniqueness, &batch[..filled], &is_null);
 
-        if filled < BATCH_SIZE {
+        if filled < limit {
             break;
         }
     }
@@ -372,7 +379,11 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
         })
         .collect();
 
-    Ok(Schema { columns, row_count })
+    Ok(Schema {
+        columns,
+        row_count,
+        sampled,
+    })
 }
 
 /// Tracks whether every value in a column is non-null and distinct.
@@ -409,6 +420,28 @@ impl Uniqueness {
             Self::Tracking(_) => Some(true),
             Self::NotUnique => Some(false),
             Self::Unknown => None,
+        }
+    }
+}
+
+/// Updates each column's uniqueness tracker with a batch of rows. Hashing runs in parallel
+/// across rows; only the set insertions are sequential.
+fn update_uniqueness(
+    uniqueness: &mut [Uniqueness],
+    rows: &[StringRecord],
+    is_null: &(impl Fn(&str) -> bool + Sync),
+) {
+    for (i, tracker) in uniqueness.iter_mut().enumerate() {
+        if !tracker.is_tracking() {
+            continue;
+        }
+        if rows.par_iter().any(|r| is_null(&r[i])) {
+            *tracker = Uniqueness::NotUnique;
+        } else if rows.par_iter().any(|r| r[i].len() > MAX_KEY_LEN) {
+            *tracker = Uniqueness::Unknown;
+        } else {
+            let fingerprints: Vec<u64> = rows.par_iter().map(|r| fingerprint(&r[i])).collect();
+            tracker.insert_all(&fingerprints);
         }
     }
 }
@@ -618,6 +651,45 @@ mod tests {
         let long = "x".repeat(MAX_KEY_LEN + 1);
         let schema = infer(&format!("v\n{long}\n"));
         assert_eq!(schema.columns[0].unique, None);
+    }
+
+    #[test]
+    fn max_rows_samples() {
+        let read = |csv: &str, max| {
+            infer_schema_with(csv.as_bytes(), &InferenceOptions::new().with_max_rows(max)).unwrap()
+        };
+        let schema = read("n\n1\n2\nx\n", Some(2));
+        assert_eq!(schema.row_count, 2);
+        assert!(schema.sampled);
+        assert_eq!(schema.columns[0].sql_type, SqlType::Integer);
+
+        // Exactly at the limit is not a sample.
+        let schema = read("n\n1\n2\n", Some(2));
+        assert!(!schema.sampled);
+        let schema = read("n\n1\n2\nx\n", None);
+        assert!(!schema.sampled);
+        assert_eq!(schema.row_count, 3);
+
+        let schema = read("n\n1\n", Some(0));
+        assert_eq!(schema.row_count, 0);
+        assert!(schema.sampled);
+    }
+
+    #[test]
+    fn max_rows_across_batches() {
+        use std::fmt::Write;
+        let mut csv = String::from("n\n");
+        for i in 0..BATCH_SIZE * 2 {
+            writeln!(csv, "{i}").unwrap();
+        }
+        let max = (BATCH_SIZE + 3) as u64;
+        let schema = infer_schema_with(
+            csv.as_bytes(),
+            &InferenceOptions::new().with_max_rows(Some(max)),
+        )
+        .unwrap();
+        assert_eq!(schema.row_count, max);
+        assert!(schema.sampled);
     }
 
     #[test]

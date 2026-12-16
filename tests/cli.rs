@@ -245,3 +245,14 @@ fn sample_data_snapshot() {
                \"IsPriority\" BOOLEAN\n);\n",
         );
 }
+
+#[test]
+fn max_rows_samples_and_warns() {
+    cmd()
+        .args(["-", "--max-rows", "2"])
+        .write_stdin("n\n1\n2\nnot a number\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"n\" INTEGER NOT NULL"))
+        .stderr(predicate::str::contains("first 2 rows only"));
+}
