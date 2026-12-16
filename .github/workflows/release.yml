@@ -114,9 +114,22 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: rust-lang/crates-io-auth-action@v1
+      - name: Check whether this version is already published
+        id: check
+        run: |
+          url="https://crates.io/api/v1/crates/csv-sql-inference/${{ needs.verify.outputs.version }}"
+          if curl -sf -A "csv-sql-inference-release (github.com/claytomode/csv-sql-inference)" "$url" > /dev/null; then
+            echo "Version ${{ needs.verify.outputs.version }} is already on crates.io; skipping publish."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check.outputs.published == 'false'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.check.outputs.published == 'false'
+        uses: rust-lang/crates-io-auth-action@v1
         id: auth
-      - run: cargo publish --locked
+      - if: steps.check.outputs.published == 'false'
+        run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
