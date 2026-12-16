@@ -135,6 +135,7 @@ strictest to most general:
 | `BIGINT`      | integers that fit in 64 bits                                              |
 | `FLOAT`       | finite decimal or scientific-notation numbers (`NaN` and `inf` excluded)  |
 | `DATETIME`    | `YYYY-MM-DD HH:MM:SS[.fff]`, with a space or `T` separator                |
+| `TIMESTAMP WITH TIME ZONE` | a `DATETIME` followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`     |
 | `DATE`        | `YYYY-MM-DD`                                                              |
 | `CHAR(n)`     | strings that all have exactly `n` characters                              |
 | `VARCHAR(n)`  | anything else; `n` is the longest value                                   |
@@ -161,10 +162,16 @@ Notes:
 | `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR(n)`       | `VARCHAR(n)`¹           | `TEXT`    | `NVARCHAR(n)`²               |
 | `DATE`       | `DATE`       | `DATE`             | `DATE`                  | `TEXT`    | `DATE`                       |
 | `DATETIME`   | `DATETIME`   | `TIMESTAMP`        | `DATETIME`              | `TEXT`    | `DATETIME2`                  |
+| `TIMESTAMP WITH TIME ZONE` | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMPTZ` | `DATETIME`³ | `TEXT` | `DATETIMEOFFSET` |
 | `BOOLEAN`    | `BOOLEAN`    | `BOOLEAN`          | `BOOLEAN`               | `INTEGER` | `BIT`                        |
 
 ¹ `CHAR` over 255 characters becomes `VARCHAR`. Strings over 16,383 characters become `LONGTEXT`.
 ² Strings over 4,000 characters become `NVARCHAR(MAX)`.
+³ MySQL has no offset-aware type; convert values to UTC when loading them.
+
+Every value must use the same style: a column mixing timestamps with and without an offset falls
+back to `VARCHAR`. In SQLModel output, timestamps are typed `NaiveDatetime` or `AwareDatetime` from
+Pydantic, as SQLModel requires.
 
 ## Library usage
 

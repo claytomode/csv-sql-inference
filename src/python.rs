@@ -126,10 +126,17 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
     if needs(SqlType::Date) {
         out.push_str("from datetime import date\n\n");
     }
-    // Inferred timestamps carry no time zone; SQLModel requires naive datetimes to be
-    // declared explicitly.
-    if needs(SqlType::Datetime) {
-        out.push_str("from pydantic import NaiveDatetime\n");
+    // SQLModel requires timestamps to declare whether they carry a time zone.
+    let pydantic: Vec<&str> = [
+        ("AwareDatetime", SqlType::DatetimeTz),
+        ("NaiveDatetime", SqlType::Datetime),
+    ]
+    .into_iter()
+    .filter(|&(_, t)| needs(t))
+    .map(|(name, _)| name)
+    .collect();
+    if !pydantic.is_empty() {
+        writeln!(out, "from pydantic import {}", pydantic.join(", ")).unwrap();
     }
     out.push_str("from sqlmodel import Field, SQLModel\n\n\n");
 
@@ -159,6 +166,7 @@ fn python_type(sql_type: SqlType) -> &'static str {
         SqlType::Char(_) | SqlType::Varchar(_) => "str",
         SqlType::Date => "date",
         SqlType::Datetime => "NaiveDatetime",
+        SqlType::DatetimeTz => "AwareDatetime",
         SqlType::Boolean => "bool",
     }
 }
@@ -363,6 +371,14 @@ class SimpleUsers(SQLModel, table=True):
         assert!(out.contains("    d: date | None = Field(default=None)\n"));
         assert!(out.contains("    ts: NaiveDatetime | None = Field(default=None)\n"));
         assert!(out.contains("    ok: bool | None = Field(default=None)\n"));
+
+        let s = schema(&[
+            ("ts", SqlType::Datetime, true),
+            ("tz", SqlType::DatetimeTz, false),
+        ]);
+        let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
+        assert!(out.starts_with("from pydantic import AwareDatetime, NaiveDatetime\n"));
+        assert!(out.contains("    tz: AwareDatetime\n"));
 
         let s = schema(&[("ts", SqlType::Datetime, true)]);
         let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();

@@ -73,7 +73,9 @@ impl Dialect {
             (Self::MySql, T::Float) => "DOUBLE".into(),
             (Self::Sqlite, T::Float) => "REAL".into(),
 
-            (Self::Sqlite, T::Char(_) | T::Varchar(_) | T::Date | T::Datetime) => "TEXT".into(),
+            (Self::Sqlite, T::Char(_) | T::Varchar(_) | T::Date | T::Datetime | T::DatetimeTz) => {
+                "TEXT".into()
+            }
 
             // MySQL: CHAR is limited to 255 characters; VARCHAR rows to 65,535 bytes
             // (16,383 characters with utf8mb4).
@@ -99,6 +101,12 @@ impl Dialect {
             (Self::Postgres, T::Datetime) => "TIMESTAMP".into(),
             (Self::SqlServer, T::Datetime) => "DATETIME2".into(),
             (_, T::Datetime) => "DATETIME".into(),
+
+            (Self::Generic, T::DatetimeTz) => "TIMESTAMP WITH TIME ZONE".into(),
+            (Self::Postgres, T::DatetimeTz) => "TIMESTAMPTZ".into(),
+            // MySQL has no offset-aware type: values must be converted to UTC when loading.
+            (Self::MySql, T::DatetimeTz) => "DATETIME".into(),
+            (Self::SqlServer, T::DatetimeTz) => "DATETIMEOFFSET".into(),
         }
     }
 }
@@ -197,6 +205,11 @@ mod tests {
         let cases = [
             (Dialect::Postgres, T::Float, "DOUBLE PRECISION"),
             (Dialect::Postgres, T::Datetime, "TIMESTAMP"),
+            (Dialect::Generic, T::DatetimeTz, "TIMESTAMP WITH TIME ZONE"),
+            (Dialect::Postgres, T::DatetimeTz, "TIMESTAMPTZ"),
+            (Dialect::MySql, T::DatetimeTz, "DATETIME"),
+            (Dialect::Sqlite, T::DatetimeTz, "TEXT"),
+            (Dialect::SqlServer, T::DatetimeTz, "DATETIMEOFFSET"),
             (Dialect::MySql, T::Integer, "INT"),
             (Dialect::MySql, T::Char(300), "VARCHAR(300)"),
             (Dialect::MySql, T::Varchar(20_000), "LONGTEXT"),

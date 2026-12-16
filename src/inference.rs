@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::temporal::{is_date, is_datetime};
+use crate::temporal::{is_date, is_datetime, is_datetime_tz};
 
 const BOOLEAN_LITERALS: &[&str] = &["true", "false", "t", "f", "1", "0"];
 
@@ -15,6 +15,7 @@ const BOOLEAN_LITERALS: &[&str] = &["true", "false", "t", "f", "1", "0"];
 ///
 /// Character lengths are measured in Unicode scalar values (characters), not bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SqlType {
     /// 32-bit signed integer.
     Integer,
@@ -32,6 +33,9 @@ pub enum SqlType {
     Boolean,
     /// Date and time without time zone (`YYYY-MM-DD HH:MM:SS[.fff]`, `T` separator allowed).
     Datetime,
+    /// Date and time with a UTC offset (a [`Datetime`](Self::Datetime) followed by `Z`, `±HH`,
+    /// `±HHMM` or `±HH:MM`).
+    DatetimeTz,
 }
 
 impl fmt::Display for SqlType {
@@ -45,6 +49,7 @@ impl fmt::Display for SqlType {
             Self::Date => f.write_str("DATE"),
             Self::Boolean => f.write_str("BOOLEAN"),
             Self::Datetime => f.write_str("DATETIME"),
+            Self::DatetimeTz => f.write_str("TIMESTAMP WITH TIME ZONE"),
         }
     }
 }
@@ -60,7 +65,8 @@ impl Candidates {
     const FLOAT: u8 = 1 << 3;
     const DATE: u8 = 1 << 4;
     const DATETIME: u8 = 1 << 5;
-    const ALL: Self = Self(0b11_1111);
+    const DATETIME_TZ: u8 = 1 << 6;
+    const ALL: Self = Self(0b111_1111);
 
     fn has(self, flag: u8) -> bool {
         self.0 & flag != 0
@@ -107,9 +113,10 @@ pub struct InferredType {
 /// 3. `BIGINT`  – every value fits in an `i64`.
 /// 4. `FLOAT`   – every value is a finite decimal number.
 /// 5. `DATETIME` – every value is `YYYY-MM-DD HH:MM:SS[.fff]` (space or `T` separator).
-/// 6. `DATE`    – every value is `YYYY-MM-DD`.
-/// 7. `CHAR(n)` – every value has exactly `n` characters.
-/// 8. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
+/// 6. `TIMESTAMP WITH TIME ZONE` – as `DATETIME`, followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`.
+/// 7. `DATE`    – every value is `YYYY-MM-DD`.
+/// 8. `CHAR(n)` – every value has exactly `n` characters.
+/// 9. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
 ///
 /// Numbers with leading zeros (such as `007` or ZIP code `02134`) are never treated as numeric,
 /// since converting them would lose information. A column with no non-null values is
@@ -178,6 +185,9 @@ impl ColumnInferrer {
         if c.has(Candidates::DATETIME) && !is_datetime(value) {
             c.clear(Candidates::DATETIME);
         }
+        if c.has(Candidates::DATETIME_TZ) && !is_datetime_tz(value) {
+            c.clear(Candidates::DATETIME_TZ);
+        }
         if c.has(Candidates::DATE) && !is_date(value) {
             c.clear(Candidates::DATE);
         }
@@ -222,6 +232,8 @@ impl ColumnInferrer {
             SqlType::Float
         } else if c.has(Candidates::DATETIME) {
             SqlType::Datetime
+        } else if c.has(Candidates::DATETIME_TZ) {
+            SqlType::DatetimeTz
         } else if c.has(Candidates::DATE) {
             SqlType::Date
         } else if let UniformLength::Exactly(n) = self.uniform_length {
@@ -331,6 +343,19 @@ mod tests {
             SqlType::Varchar(19)
         );
         assert_eq!(infer_sql_type(&["2023-13-01"]), SqlType::Char(10));
+    }
+
+    #[test]
+    fn datetime_with_time_zone() {
+        assert_eq!(
+            infer_sql_type(&["2023-01-01T10:00:00Z", "2023-06-01 08:30:00.5+02:00", ""]),
+            SqlType::DatetimeTz
+        );
+        // Mixing values with and without an offset is ambiguous, so it falls back to text.
+        assert_eq!(
+            infer_sql_type(&["2023-01-01T10:00:00Z", "2023-01-01T10:00:00"]),
+            SqlType::Varchar(20)
+        );
     }
 
     #[test]
