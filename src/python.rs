@@ -53,9 +53,9 @@ const RESERVED_ATTRIBUTES: &[&str] = &[
 ///
 /// # Errors
 ///
-/// Returns [`Error::PrimaryKeyNotFound`] if [`PkStrategy::ExistingColumn`] names a column that
-/// does not exist, [`Error::PrimaryKeyNullable`] if that column has null values, and
-/// [`Error::PrimaryKeyCollision`] if [`PkStrategy::CreateColumn`] names an existing column.
+/// Returns [`Error::PrimaryKeyNotFound`](crate::Error::PrimaryKeyNotFound) if [`PkStrategy::ExistingColumn`] names a column that
+/// does not exist, [`Error::PrimaryKeyNullable`](crate::Error::PrimaryKeyNullable) if that column has null values, and
+/// [`Error::PrimaryKeyCollision`](crate::Error::PrimaryKeyCollision) if [`PkStrategy::CreateColumn`] names an existing column.
 pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> Result<String> {
     let pk_column = schema.resolve_primary_key(pk)?.map(|c| c.name.as_str());
 
