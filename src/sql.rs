@@ -79,9 +79,16 @@ impl Dialect {
             (Self::Sqlite, T::Decimal { .. }) => "NUMERIC".into(),
             (_, T::Decimal { precision, scale }) => format!("DECIMAL({precision},{scale})"),
 
-            (Self::Sqlite, T::Char(_) | T::Varchar(_) | T::Date | T::Datetime | T::DatetimeTz) => {
-                "TEXT".into()
-            }
+            (
+                Self::Sqlite,
+                T::Char(_)
+                | T::Varchar(_)
+                | T::Date
+                | T::Datetime
+                | T::DatetimeTz
+                | T::Uuid
+                | T::Json,
+            ) => "TEXT".into(),
 
             // MySQL: CHAR is limited to 255 characters; VARCHAR rows to 65,535 bytes
             // (16,383 characters with utf8mb4).
@@ -113,6 +120,14 @@ impl Dialect {
             // MySQL has no offset-aware type: values must be converted to UTC when loading.
             (Self::MySql, T::DatetimeTz) => "DATETIME".into(),
             (Self::SqlServer, T::DatetimeTz) => "DATETIMEOFFSET".into(),
+
+            (Self::Generic | Self::Postgres, T::Uuid) => "UUID".into(),
+            (Self::MySql, T::Uuid) => "CHAR(36)".into(),
+            (Self::SqlServer, T::Uuid) => "UNIQUEIDENTIFIER".into(),
+
+            (Self::Generic | Self::MySql, T::Json) => "JSON".into(),
+            (Self::Postgres, T::Json) => "JSONB".into(),
+            (Self::SqlServer, T::Json) => "NVARCHAR(MAX)".into(),
         }
     }
 }
@@ -241,6 +256,16 @@ mod tests {
             (Dialect::MySql, T::DatetimeTz, "DATETIME"),
             (Dialect::Sqlite, T::DatetimeTz, "TEXT"),
             (Dialect::SqlServer, T::DatetimeTz, "DATETIMEOFFSET"),
+            (Dialect::Generic, T::Uuid, "UUID"),
+            (Dialect::Postgres, T::Uuid, "UUID"),
+            (Dialect::MySql, T::Uuid, "CHAR(36)"),
+            (Dialect::Sqlite, T::Uuid, "TEXT"),
+            (Dialect::SqlServer, T::Uuid, "UNIQUEIDENTIFIER"),
+            (Dialect::Generic, T::Json, "JSON"),
+            (Dialect::Postgres, T::Json, "JSONB"),
+            (Dialect::MySql, T::Json, "JSON"),
+            (Dialect::Sqlite, T::Json, "TEXT"),
+            (Dialect::SqlServer, T::Json, "NVARCHAR(MAX)"),
             (Dialect::MySql, T::Integer, "INT"),
             (Dialect::MySql, T::Char(300), "VARCHAR(300)"),
             (Dialect::MySql, T::Varchar(20_000), "LONGTEXT"),

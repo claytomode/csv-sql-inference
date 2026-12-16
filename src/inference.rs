@@ -44,6 +44,10 @@ pub enum SqlType {
     /// Date and time with a UTC offset (a [`Datetime`](Self::Datetime) followed by `Z`, `±HH`,
     /// `±HHMM` or `±HH:MM`).
     DatetimeTz,
+    /// UUID in the canonical 8-4-4-4-12 hexadecimal form (case-insensitive).
+    Uuid,
+    /// JSON object or array.
+    Json,
 }
 
 impl fmt::Display for SqlType {
@@ -59,29 +63,33 @@ impl fmt::Display for SqlType {
             Self::Boolean => f.write_str("BOOLEAN"),
             Self::Datetime => f.write_str("DATETIME"),
             Self::DatetimeTz => f.write_str("TIMESTAMP WITH TIME ZONE"),
+            Self::Uuid => f.write_str("UUID"),
+            Self::Json => f.write_str("JSON"),
         }
     }
 }
 
 /// Bit set of the types every non-null value seen so far is compatible with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Candidates(u8);
+struct Candidates(u16);
 
 impl Candidates {
-    const BOOLEAN: u8 = 1 << 0;
-    const INTEGER: u8 = 1 << 1;
-    const BIGINT: u8 = 1 << 2;
-    const FLOAT: u8 = 1 << 3;
-    const DATE: u8 = 1 << 4;
-    const DATETIME: u8 = 1 << 5;
-    const DATETIME_TZ: u8 = 1 << 6;
-    const ALL: Self = Self(0b111_1111);
+    const BOOLEAN: u16 = 1 << 0;
+    const INTEGER: u16 = 1 << 1;
+    const BIGINT: u16 = 1 << 2;
+    const FLOAT: u16 = 1 << 3;
+    const DATE: u16 = 1 << 4;
+    const DATETIME: u16 = 1 << 5;
+    const DATETIME_TZ: u16 = 1 << 6;
+    const UUID: u16 = 1 << 7;
+    const JSON: u16 = 1 << 8;
+    const ALL: Self = Self(0b1_1111_1111);
 
-    fn has(self, flag: u8) -> bool {
+    fn has(self, flag: u16) -> bool {
         self.0 & flag != 0
     }
 
-    fn clear(&mut self, flag: u8) {
+    fn clear(&mut self, flag: u16) {
         self.0 &= !flag;
     }
 }
@@ -154,8 +162,10 @@ pub struct InferredType {
 /// 6. `DATETIME` – every value is `YYYY-MM-DD HH:MM:SS[.fff]` (space or `T` separator).
 /// 7. `TIMESTAMP WITH TIME ZONE` – as `DATETIME`, followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`.
 /// 8. `DATE`    – every value is `YYYY-MM-DD`.
-/// 9. `CHAR(n)` – every value has exactly `n` characters.
-/// 10. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
+/// 9. `UUID`    – every value is a UUID in 8-4-4-4-12 hexadecimal form.
+/// 10. `JSON`   – every value is a JSON object or array.
+/// 11. `CHAR(n)` – every value has exactly `n` characters.
+/// 12. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
 ///
 /// Numbers with leading zeros (such as `007` or ZIP code `02134`) are never treated as numeric,
 /// since converting them would lose information. A column with no non-null values is
@@ -305,6 +315,12 @@ impl ColumnInferrer {
         if c.has(Candidates::DATE) && !is_date(value) {
             c.clear(Candidates::DATE);
         }
+        if c.has(Candidates::UUID) && !is_uuid(value) {
+            c.clear(Candidates::UUID);
+        }
+        if c.has(Candidates::JSON) && !is_json_container(value) {
+            c.clear(Candidates::JSON);
+        }
         self.normalize();
     }
 
@@ -401,6 +417,10 @@ impl ColumnInferrer {
             SqlType::DatetimeTz
         } else if c.has(Candidates::DATE) {
             SqlType::Date
+        } else if c.has(Candidates::UUID) {
+            SqlType::Uuid
+        } else if c.has(Candidates::JSON) {
+            SqlType::Json
         } else if let UniformLength::Exactly(n) = self.uniform_length {
             SqlType::Char(n)
         } else {
@@ -434,6 +454,25 @@ pub fn infer_sql_type(column: &[&str]) -> SqlType {
         }
     }
     inferrer.finish().sql_type
+}
+
+/// `true` for `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` with hexadecimal digits.
+fn is_uuid(value: &str) -> bool {
+    let b = value.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// `true` for a syntactically valid JSON object or array (scalars are left to other types).
+fn is_json_container(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    matches!(
+        (bytes.first(), bytes.last()),
+        (Some(b'{'), Some(b'}')) | (Some(b'['), Some(b']'))
+    ) && serde_json::from_str::<serde::de::IgnoredAny>(value).is_ok()
 }
 
 fn is_boolean(value: &str) -> bool {
@@ -547,6 +586,39 @@ mod tests {
             infer_sql_type(&["2023-01-01T10:00:00Z", "2023-01-01T10:00:00"]),
             SqlType::Varchar(20)
         );
+    }
+
+    #[test]
+    fn uuid() {
+        assert_eq!(
+            infer_sql_type(&[
+                "123e4567-e89b-12d3-a456-426614174000",
+                "",
+                "A987FBC9-4BED-3078-CF07-9141BA07C9F3",
+            ]),
+            SqlType::Uuid
+        );
+        // Not quite UUIDs: fall back to fixed-length text.
+        assert_eq!(
+            infer_sql_type(&["123e4567-e89b-12d3-a456-42661417400g"]),
+            SqlType::Char(36)
+        );
+        assert_eq!(
+            infer_sql_type(&["123e4567e89b12d3a456426614174000"]),
+            SqlType::Char(32)
+        );
+    }
+
+    #[test]
+    fn json() {
+        assert_eq!(
+            infer_sql_type(&[r#"{"a": 1, "b": [true, null]}"#, "[1, 2, 3]", "{}"]),
+            SqlType::Json
+        );
+        // Malformed JSON, or bare scalars, are not JSON columns.
+        assert_eq!(infer_sql_type(&[r#"{"a": 1"#, "{}"]), SqlType::Varchar(7));
+        assert_eq!(infer_sql_type(&["{not json}"]), SqlType::Char(10));
+        assert_eq!(infer_sql_type(&[r#""text""#]), SqlType::Char(6));
     }
 
     #[test]
