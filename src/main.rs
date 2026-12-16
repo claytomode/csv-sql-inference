@@ -1,4 +1,4 @@
-//! Command-line interface for `csv_sql_inference`.
+//! Command-line interface for `csv-sql-inference`.
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};

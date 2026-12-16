@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 - MIT license.
 
 ### Changed
+- The package and binary are renamed to `csv-sql-inference` (kebab-case). The library is
+  still imported as `csv_sql_inference`.
 - Input is streamed in bounded, parallel batches instead of being loaded into memory.
 - String lengths are measured in characters instead of bytes.
 - Values with leading zeros (such as ZIP codes) are inferred as text, not numbers.

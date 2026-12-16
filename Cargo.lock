@@ -289,7 +289,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "csv_sql_inference"
+name = "csv-sql-inference"
 version = "0.2.0"
 dependencies = [
  "anyhow",
