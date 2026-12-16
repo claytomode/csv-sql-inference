@@ -18,6 +18,7 @@ mod inference;
 mod python;
 mod schema;
 mod sql;
+mod temporal;
 
 pub use error::{Error, Result};
 pub use inference::{ColumnInferrer, InferredType, SqlType, infer_sql_type};

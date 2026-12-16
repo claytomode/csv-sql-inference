@@ -1,0 +1,123 @@
+//! Strict, allocation-free recognizers for ISO-8601 dates and timestamps.
+//!
+//! Only the exact shapes the inference engine accepts are recognized, and every component is
+//! range-checked (including leap years), so `2023-02-29` or `24:00:00` are rejected.
+
+/// Returns `true` for a valid calendar date in the form `YYYY-MM-DD` (year 0001–9999).
+pub(crate) fn is_date(value: &str) -> bool {
+    parse_date(value.as_bytes()).is_some()
+}
+
+/// Returns `true` for `YYYY-MM-DD HH:MM:SS[.fraction]`, with a space or `T` separator and
+/// 1 to 9 fractional digits.
+pub(crate) fn is_datetime(value: &str) -> bool {
+    let b = value.as_bytes();
+    if b.len() < 19 || !matches!(b[10], b' ' | b'T') {
+        return false;
+    }
+    parse_date(&b[..10]).is_some() && parse_time(&b[11..]) == Some(b.len() - 11)
+}
+
+/// Parses `YYYY-MM-DD`, returning `(year, month, day)` if it is a real date.
+fn parse_date(b: &[u8]) -> Option<(u32, u32, u32)> {
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let year = digits(&b[0..4])?;
+    let month = digits(&b[5..7])?;
+    let day = digits(&b[8..10])?;
+    (year >= 1 && (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month))
+        .then_some((year, month, day))
+}
+
+/// Parses `HH:MM:SS[.fraction]` at the start of `b`, returning how many bytes it used.
+fn parse_time(b: &[u8]) -> Option<usize> {
+    if b.len() < 8 || b[2] != b':' || b[5] != b':' {
+        return None;
+    }
+    let (h, m, s) = (digits(&b[0..2])?, digits(&b[3..5])?, digits(&b[6..8])?);
+    if h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    if b.get(8) != Some(&b'.') {
+        return Some(8);
+    }
+    let fraction = b[9..].iter().take_while(|c| c.is_ascii_digit()).count();
+    (1..=9).contains(&fraction).then_some(9 + fraction)
+}
+
+fn digits(b: &[u8]) -> Option<u32> {
+    b.iter().try_fold(0u32, |acc, &c| {
+        c.is_ascii_digit().then(|| acc * 10 + u32::from(c - b'0'))
+    })
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        for ok in [
+            "2023-01-01",
+            "2024-02-29",
+            "2000-02-29",
+            "0001-12-31",
+            "9999-12-31",
+        ] {
+            assert!(is_date(ok), "{ok}");
+        }
+        for bad in [
+            "2023-02-29",
+            "1900-02-29",
+            "2023-13-01",
+            "2023-00-10",
+            "2023-04-31",
+            "2023-01-00",
+            "0000-01-01",
+            "2023-1-01",
+            "2023/01/01",
+            "20230101",
+            "2023-01-01 ",
+            "２０２３-01-01",
+            "",
+        ] {
+            assert!(!is_date(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn datetimes() {
+        for ok in [
+            "2023-01-01 00:00:00",
+            "2023-01-01T23:59:59",
+            "2023-01-01 10:00:00.5",
+            "2023-01-01T10:00:00.123456789",
+        ] {
+            assert!(is_datetime(ok), "{ok}");
+        }
+        for bad in [
+            "2023-01-01",
+            "2023-01-01 24:00:00",
+            "2023-01-01 10:60:00",
+            "2023-01-01 10:00:60",
+            "2023-01-01 10:00",
+            "2023-01-01 10:00:00.",
+            "2023-01-01 10:00:00.1234567890",
+            "2023-01-01 10:00:00 ",
+            "2023-01-01x10:00:00",
+            "2023-02-30 10:00:00",
+        ] {
+            assert!(!is_datetime(bad), "{bad}");
+        }
+    }
+}

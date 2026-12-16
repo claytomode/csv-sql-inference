@@ -7,10 +7,8 @@
 
 use std::fmt;
 
-use chrono::{NaiveDate, NaiveDateTime};
+use crate::temporal::{is_date, is_datetime};
 
-const DATE_FORMAT: &str = "%Y-%m-%d";
-const DATETIME_FORMATS: &[&str] = &["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"];
 const BOOLEAN_LITERALS: &[&str] = &["true", "false", "t", "f", "1", "0"];
 
 /// A dialect-independent SQL column type.
@@ -180,7 +178,7 @@ impl ColumnInferrer {
         if c.has(Candidates::DATETIME) && !is_datetime(value) {
             c.clear(Candidates::DATETIME);
         }
-        if c.has(Candidates::DATE) && NaiveDate::parse_from_str(value, DATE_FORMAT).is_err() {
+        if c.has(Candidates::DATE) && !is_date(value) {
             c.clear(Candidates::DATE);
         }
     }
@@ -268,12 +266,6 @@ fn is_finite_decimal(value: &str) -> bool {
         .bytes()
         .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E'))
         && value.parse::<f64>().is_ok_and(f64::is_finite)
-}
-
-fn is_datetime(value: &str) -> bool {
-    DATETIME_FORMATS
-        .iter()
-        .any(|fmt| NaiveDateTime::parse_from_str(value, fmt).is_ok())
 }
 
 #[cfg(test)]
