@@ -7,7 +7,7 @@ use csv::{ReaderBuilder, StringRecord, Trim};
 use rayon::prelude::*;
 
 use crate::error::{Error, Result};
-use crate::inference::{ColumnInferrer, InferredType, SqlType};
+use crate::inference::{ColumnInferrer, InferredType, Mode, SqlType};
 
 /// Number of records buffered before they are inferred in parallel.
 const BATCH_SIZE: usize = 16 * 1024;
@@ -21,6 +21,8 @@ pub struct InferenceOptions {
     pub quote: u8,
     /// Strip leading and trailing whitespace from every field before inference.
     pub trim: bool,
+    /// How much headroom inferred types leave for future rows. Defaults to [`Mode::Strict`].
+    pub mode: Mode,
     /// Infer `FLOAT` instead of exact `DECIMAL(p,s)` for non-integer numbers.
     pub prefer_float: bool,
     /// Values that represent SQL `NULL` in addition to the empty string. Compared exactly.
@@ -33,6 +35,7 @@ impl Default for InferenceOptions {
             delimiter: b',',
             quote: b'"',
             trim: false,
+            mode: Mode::Strict,
             prefer_float: false,
             null_values: Vec::new(),
         }
@@ -48,8 +51,10 @@ pub struct Column {
     pub name: String,
     /// Inferred type.
     pub sql_type: SqlType,
-    /// Whether the column contained null values.
+    /// Whether the column accepts nulls (see [`InferredType::nullable`]).
     pub nullable: bool,
+    /// Number of null values in the input.
+    pub null_count: u64,
 }
 
 /// The inferred schema of a CSV file.
@@ -157,7 +162,7 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
             let InferredType {
                 mut sql_type,
                 nullable,
-            } = inferrer.finish();
+            } = inferrer.finish_with(options.mode);
             if options.prefer_float && matches!(sql_type, SqlType::Decimal { .. }) {
                 sql_type = SqlType::Float;
             }
@@ -165,6 +170,7 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
                 name,
                 sql_type,
                 nullable,
+                null_count: inferrer.null_count(),
             }
         })
         .collect();
@@ -297,6 +303,19 @@ mod tests {
         let schema = infer_schema_with(&b"a;b\n 1 ;NULL\nN/A; x \n"[..], &options).unwrap();
         assert_eq!(schema.types(), [SqlType::Boolean, SqlType::Char(1)]);
         assert!(schema.columns.iter().all(|c| c.nullable));
+    }
+
+    #[test]
+    fn smart_mode_option() {
+        let options = InferenceOptions {
+            mode: Mode::Smart,
+            ..InferenceOptions::default()
+        };
+        let schema = infer_schema_with(&b"code,n\nUS,1\nDE,\n"[..], &options).unwrap();
+        assert_eq!(schema.types(), [SqlType::Varchar(16), SqlType::Integer]);
+        assert!(schema.columns.iter().all(|c| c.nullable));
+        let nulls: Vec<u64> = schema.columns.iter().map(|c| c.null_count).collect();
+        assert_eq!(nulls, [0, 1]);
     }
 
     #[test]

@@ -19,6 +19,10 @@ All notable changes to this project are documented here. The format follows
   precision and scale that hold every value (`NUMERIC(p,s)` in PostgreSQL, `Decimal` with
   `max_digits`/`decimal_places` in SQLModel). Scientific notation and values over 38 digits stay
   `FLOAT`. `--float` (`InferenceOptions::prefer_float`) restores `FLOAT` for all of them.
+- `--mode smart` (`Mode::Smart`) widens inferred types so future rows still fit: longer
+  `VARCHAR`s, wider `DECIMAL`s, `BIGINT` near the 32-bit limit, `INTEGER` for `1`/`0`-only
+  columns, and nullable columns. `--mode strict` remains the default.
+- `Column::null_count` reports the number of nulls in each column.
 - `SqlType` is `#[non_exhaustive]`, so new types can be added without a breaking change.
 - Public `Schema`, `Column`, `InferenceOptions`, `ColumnInferrer` and `Error` types.
 - CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.

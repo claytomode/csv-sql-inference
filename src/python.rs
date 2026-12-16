@@ -69,7 +69,7 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
                         .find(|c| c.name.eq_ignore_ascii_case(name))
                 })
                 .ok_or_else(|| Error::PrimaryKeyNotFound(name.clone()))?;
-            if col.nullable {
+            if col.null_count > 0 {
                 return Err(Error::PrimaryKeyNullable(col.name.clone()));
             }
             Some(col.name.as_str())
@@ -106,7 +106,7 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
         let py_type = python_type(col.sql_type);
 
         let mut args = Vec::new();
-        let annotation = if col.nullable {
+        let annotation = if col.nullable && !is_pk {
             args.push("default=None".to_owned());
             format!("{py_type} | None")
         } else {
@@ -308,6 +308,7 @@ mod tests {
                     name: name.into(),
                     sql_type,
                     nullable,
+                    null_count: u64::from(nullable),
                 })
                 .collect(),
             row_count: 0,
@@ -351,6 +352,19 @@ class SimpleUsers(SQLModel, table=True):
         );
         assert!(out.contains("    price: float | None = Field(default=None)\n"));
         assert!(!out.contains("TODO"));
+    }
+
+    #[test]
+    fn pk_is_never_optional() {
+        // Smart mode marks every column nullable, but a primary key without nulls in the data
+        // is still emitted as required.
+        let mut s = schema(&[("id", SqlType::Integer, true)]);
+        s.columns[0].null_count = 0;
+        let out = generate_sqlmodel("t", &s, &PkStrategy::ExistingColumn("id".into())).unwrap();
+        assert!(
+            out.contains("    id: int = Field(primary_key=True)\n"),
+            "{out}"
+        );
     }
 
     #[test]
