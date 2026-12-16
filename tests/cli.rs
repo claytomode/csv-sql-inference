@@ -7,7 +7,7 @@ use predicates::prelude::*;
 use tempfile::TempDir;
 
 fn cmd() -> Command {
-    Command::cargo_bin("csv_sql_inference").unwrap()
+    Command::cargo_bin("csv-sql-inference").unwrap()
 }
 
 fn write(dir: &TempDir, name: &str, contents: &str) -> std::path::PathBuf {

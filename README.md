@@ -27,13 +27,13 @@ Or build from source:
 ```bash
 git clone https://github.com/claytomode/csv-sql-inference
 cd csv-sql-inference
-cargo build --release   # binary at target/release/csv_sql_inference
+cargo build --release   # binary at target/release/csv-sql-inference
 ```
 
 ## Usage
 
 ```text
-csv_sql_inference [OPTIONS] <FILE>
+csv-sql-inference [OPTIONS] <FILE>
 
 Arguments:
   <FILE>  Path to the CSV file, or `-` to read from standard input
@@ -67,7 +67,7 @@ id,product_name,quantity,price,entry_date,last_updated
 ```
 
 ```bash
-csv_sql_inference products.csv
+csv-sql-inference products.csv
 ```
 
 ```sql
@@ -88,7 +88,7 @@ CREATE TABLE "products" (
 With a dialect:
 
 ```bash
-csv_sql_inference products.csv --dialect postgres --table-name inventory
+csv-sql-inference products.csv --dialect postgres --table-name inventory
 ```
 
 ```sql
@@ -104,7 +104,7 @@ CREATE TABLE "inventory" (
 As a SQLModel class:
 
 ```bash
-csv_sql_inference products.csv --format python --pk-column id
+csv-sql-inference products.csv --format python --pk-column id
 ```
 
 ```python
@@ -167,6 +167,9 @@ Notes:
 ² Strings over 4,000 characters become `NVARCHAR(MAX)`.
 
 ## Library usage
+
+Add `csv-sql-inference` to your dependencies; in Rust code the crate is imported as
+`csv_sql_inference`.
 
 ```rust
 use csv_sql_inference::{generate_sql, infer_schema_with, Dialect, InferenceOptions};
