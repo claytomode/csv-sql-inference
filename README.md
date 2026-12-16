@@ -16,13 +16,17 @@ CSV file and generates a `CREATE TABLE` statement for your database, or a Python
 
 ## Installation
 
-Requires Rust 1.85 or newer.
+**Prebuilt binaries** for Linux (x86_64, ARM64; statically linked), macOS (Intel, Apple Silicon)
+and Windows are attached to each [GitHub Release](https://github.com/claytomode/csv-sql-inference/releases),
+along with SHA-256 checksums.
+
+**From crates.io** (requires Rust 1.85 or newer):
 
 ```bash
-cargo install --git https://github.com/claytomode/csv-sql-inference
+cargo install csv-sql-inference
 ```
 
-Or build from source:
+**From source:**
 
 ```bash
 git clone https://github.com/claytomode/csv-sql-inference
@@ -239,6 +243,29 @@ cargo clippy --all-targets -- -D warnings    # lints (pedantic)
 cargo fmt --check
 cargo bench                                  # throughput benchmark
 ```
+
+### Releasing
+
+1. Update `version` in `Cargo.toml` and move the changelog entries under a dated heading for that
+   version (for example `## [0.3.0] - 2027-01-15`). Merge that to `main`.
+2. Tag the release commit and push the tag:
+   ```bash
+   git tag v0.3.0 && git push origin v0.3.0
+   ```
+3. The release workflow checks that the tag matches `Cargo.toml`, builds binaries for every
+   platform, creates a GitHub Release using the changelog section as release notes, and publishes
+   to crates.io.
+
+Publishing uses crates.io
+[trusted publishing](https://crates.io/docs/trusted-publishing), so no API token is stored in the
+repository. One-time setup:
+
+1. Publish the first version by hand with `cargo publish`, since trusted publishing can only be
+   enabled for a crate that already exists.
+2. On crates.io, open the crate's **Settings → Trusted Publishing** and add this repository with
+   workflow `release.yml` and environment `crates-io`.
+3. In the GitHub repository settings, create an environment named `crates-io` (optionally
+   requiring your approval before each publish).
 
 CI runs formatting, Clippy, tests on Linux/macOS/Windows, an MSRV check, docs and a dependency
 security audit on every push and pull request.
