@@ -75,6 +75,21 @@ fn float_flag_disables_decimal() {
 }
 
 #[test]
+fn smart_mode_adds_headroom() {
+    cmd()
+        .args(["-", "--mode", "smart", "--dialect", "postgres"])
+        .write_stdin("code,price,flag\nUS,19.99,1\nDE,5,0\n")
+        .assert()
+        .success()
+        .stdout(
+            "CREATE TABLE \"my_table\" (\n  \
+               \"code\" VARCHAR(16),\n  \
+               \"price\" NUMERIC(18,2),\n  \
+               \"flag\" INTEGER\n);\n",
+        );
+}
+
+#[test]
 fn custom_null_values() {
     cmd()
         .args(["-", "--null", "NULL", "--null", "NA"])

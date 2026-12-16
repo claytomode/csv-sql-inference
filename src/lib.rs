@@ -21,7 +21,7 @@ mod sql;
 mod temporal;
 
 pub use error::{Error, Result};
-pub use inference::{ColumnInferrer, InferredType, SqlType, infer_sql_type};
+pub use inference::{ColumnInferrer, InferredType, Mode, SqlType, infer_sql_type};
 pub use python::{PkStrategy, generate_sqlmodel};
 pub use schema::{Column, InferenceOptions, Schema, infer_schema, infer_schema_with};
 pub use sql::{Dialect, ParseDialectError, generate_sql};

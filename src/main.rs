@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use csv_sql_inference::{
-    Dialect, InferenceOptions, PkStrategy, generate_sql, generate_sqlmodel, infer_schema_with,
+    Dialect, InferenceOptions, Mode, PkStrategy, generate_sql, generate_sqlmodel, infer_schema_with,
 };
 
 /// Infer SQL column types from a CSV file and print a CREATE TABLE statement or SQLModel class.
@@ -47,6 +47,11 @@ struct Cli {
     #[arg(long)]
     trim: bool,
 
+    /// `strict`: the tightest types that fit the sample. `smart`: headroom for future rows
+    /// (longer strings, wider decimals, BIGINT near the 32-bit limit, all columns nullable).
+    #[arg(short, long, value_enum, default_value_t = ModeArg::Strict)]
+    mode: ModeArg,
+
     /// Infer FLOAT instead of exact DECIMAL(p,s) for non-integer numbers.
     #[arg(long)]
     float: bool,
@@ -70,6 +75,23 @@ enum Format {
     Sql,
     /// Python SQLModel class.
     Python,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ModeArg {
+    /// Tightest types that fit every value in the sample.
+    Strict,
+    /// Types with headroom so future rows still fit.
+    Smart,
+}
+
+impl From<ModeArg> for Mode {
+    fn from(arg: ModeArg) -> Self {
+        match arg {
+            ModeArg::Strict => Self::Strict,
+            ModeArg::Smart => Self::Smart,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -124,6 +146,7 @@ fn run(cli: Cli) -> Result<()> {
     let options = InferenceOptions {
         delimiter: cli.delimiter.unwrap_or(if is_tsv { b'\t' } else { b',' }),
         trim: cli.trim,
+        mode: cli.mode.into(),
         prefer_float: cli.float,
         null_values: cli.null_values,
         ..InferenceOptions::default()

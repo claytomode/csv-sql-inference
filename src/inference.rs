@@ -104,12 +104,38 @@ impl UniformLength {
     }
 }
 
+/// How much headroom inferred types leave for data that is not in the sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Mode {
+    /// The tightest type that fits every observed value exactly, and `NOT NULL` when no nulls
+    /// were seen.
+    #[default]
+    Strict,
+    /// Types with room for future rows: string lengths rounded up with spare capacity, `CHAR`
+    /// widened to `VARCHAR`, wider `DECIMAL`s, `BIGINT` for integers near the 32-bit limit,
+    /// `INTEGER` for columns that are only `1`/`0`, and every column nullable.
+    Smart,
+}
+
+/// In [`Mode::Smart`], integer columns whose largest magnitude exceeds this become `BIGINT`.
+const SMART_BIGINT_THRESHOLD: u64 = i32::MAX as u64 / 10;
+/// In [`Mode::Smart`], `DECIMAL` precision is raised to at least this.
+const SMART_MIN_DECIMAL_PRECISION: u8 = 18;
+/// In [`Mode::Smart`], `DECIMAL` precision gets at least this many extra digits.
+const SMART_DECIMAL_HEADROOM: u8 = 4;
+/// In [`Mode::Smart`], the length used for a string column with no values.
+const SMART_EMPTY_VARCHAR: usize = 256;
+/// In [`Mode::Smart`], the shortest string length emitted.
+const SMART_MIN_VARCHAR: usize = 16;
+
 /// The result of inferring a single column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InferredType {
-    /// The strictest type that fits every non-null value.
+    /// The inferred type.
     pub sql_type: SqlType,
-    /// `true` if the column contained at least one null value (or no rows at all).
+    /// Whether the column should accept nulls. In [`Mode::Strict`], `true` if the column
+    /// contained a null value or no rows at all; in [`Mode::Smart`], always `true`.
     pub nullable: bool,
 }
 
@@ -139,12 +165,16 @@ pub struct ColumnInferrer {
     uniform_length: UniformLength,
     max_len: usize,
     decimal: DecimalShape,
+    /// Largest integer magnitude seen while the column could still be an integer.
+    max_abs_integer: u64,
+    /// Whether a word literal (`true`, `f`, ...) was seen while the column could be boolean.
+    boolean_words: bool,
     non_null_count: u64,
     null_count: u64,
 }
 
 /// Largest precision accepted for `DECIMAL`; supported by every target dialect.
-const MAX_DECIMAL_PRECISION: usize = 38;
+const MAX_DECIMAL_PRECISION: u8 = 38;
 
 /// The digits needed to store every numeric value seen so far as an exact decimal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +219,7 @@ impl DecimalShape {
 
     fn to_sql_type(self) -> Option<SqlType> {
         let precision = (self.integer_digits + self.fraction_digits).max(1);
-        if !self.exact || precision > MAX_DECIMAL_PRECISION {
+        if !self.exact || precision > usize::from(MAX_DECIMAL_PRECISION) {
             return None;
         }
         Some(SqlType::Decimal {
@@ -213,6 +243,8 @@ impl ColumnInferrer {
             uniform_length: UniformLength::Unknown,
             max_len: 0,
             decimal: DecimalShape::new(),
+            max_abs_integer: 0,
+            boolean_words: false,
             non_null_count: 0,
             null_count: 0,
         }
@@ -232,8 +264,12 @@ impl ColumnInferrer {
         self.uniform_length = self.uniform_length.combine(UniformLength::Exactly(len));
 
         let c = &mut self.candidates;
-        if c.has(Candidates::BOOLEAN) && !is_boolean(value) {
-            c.clear(Candidates::BOOLEAN);
+        if c.has(Candidates::BOOLEAN) {
+            if !is_boolean(value) {
+                c.clear(Candidates::BOOLEAN);
+            } else if !matches!(value, "1" | "0") {
+                self.boolean_words = true;
+            }
         }
 
         if c.has(Candidates::INTEGER | Candidates::BIGINT | Candidates::FLOAT) {
@@ -243,8 +279,11 @@ impl ColumnInferrer {
                 if c.has(Candidates::INTEGER) && value.parse::<i32>().is_err() {
                     c.clear(Candidates::INTEGER);
                 }
-                if c.has(Candidates::BIGINT) && value.parse::<i64>().is_err() {
-                    c.clear(Candidates::BIGINT);
+                if c.has(Candidates::BIGINT) {
+                    match value.parse::<i64>() {
+                        Ok(n) => self.max_abs_integer = self.max_abs_integer.max(n.unsigned_abs()),
+                        Err(_) => c.clear(Candidates::BIGINT),
+                    }
                 }
                 if c.has(Candidates::FLOAT) {
                     if is_finite_decimal(value) {
@@ -256,12 +295,6 @@ impl ColumnInferrer {
             }
         }
 
-        // Keep the decimal shape canonical once it can no longer matter, so the state does not
-        // depend on the order values were observed in (see `merge`).
-        if !c.has(Candidates::FLOAT) {
-            self.decimal = DecimalShape::new();
-        }
-
         if c.has(Candidates::DATETIME) && !is_datetime(value) {
             c.clear(Candidates::DATETIME);
         }
@@ -271,6 +304,7 @@ impl ColumnInferrer {
         if c.has(Candidates::DATE) && !is_date(value) {
             c.clear(Candidates::DATE);
         }
+        self.normalize();
     }
 
     /// Combines the observations of `other` into `self`.
@@ -281,14 +315,28 @@ impl ColumnInferrer {
         self.candidates.0 &= other.candidates.0;
         self.uniform_length = self.uniform_length.combine(other.uniform_length);
         self.max_len = self.max_len.max(other.max_len);
-        self.decimal = if self.candidates.has(Candidates::FLOAT) {
-            self.decimal.merge(other.decimal)
-        } else {
-            DecimalShape::new()
-        };
+        self.decimal = self.decimal.merge(other.decimal);
+        self.max_abs_integer = self.max_abs_integer.max(other.max_abs_integer);
+        self.boolean_words |= other.boolean_words;
+        self.normalize();
         self.non_null_count += other.non_null_count;
         self.null_count += other.null_count;
         self
+    }
+
+    /// Resets statistics that can no longer affect the result, so the state does not depend on
+    /// the order values were observed or merged in.
+    fn normalize(&mut self) {
+        let c = self.candidates;
+        if !c.has(Candidates::FLOAT) {
+            self.decimal = DecimalShape::new();
+        }
+        if !c.has(Candidates::BIGINT) {
+            self.max_abs_integer = 0;
+        }
+        if !c.has(Candidates::BOOLEAN) {
+            self.boolean_words = false;
+        }
     }
 
     /// Number of non-null values observed.
@@ -301,8 +349,39 @@ impl ColumnInferrer {
         self.null_count
     }
 
-    /// Returns the strictest type compatible with every observed value.
+    /// Returns the strictest type compatible with every observed value
+    /// (equivalent to [`finish_with(Mode::Strict)`](Self::finish_with)).
     pub fn finish(&self) -> InferredType {
+        self.finish_with(Mode::Strict)
+    }
+
+    /// Returns the type for the observed values, with the headroom `mode` asks for.
+    pub fn finish_with(&self, mode: Mode) -> InferredType {
+        let strict = self.finish_strict();
+        match mode {
+            Mode::Strict => strict,
+            Mode::Smart => InferredType {
+                sql_type: self.widen(strict.sql_type),
+                nullable: true,
+            },
+        }
+    }
+
+    fn widen(&self, sql_type: SqlType) -> SqlType {
+        match sql_type {
+            SqlType::Boolean if !self.boolean_words => SqlType::Integer,
+            SqlType::Integer if self.max_abs_integer > SMART_BIGINT_THRESHOLD => SqlType::BigInt,
+            SqlType::Char(n) | SqlType::Varchar(n) => SqlType::Varchar(smart_length(n)),
+            SqlType::Decimal { precision, scale } => SqlType::Decimal {
+                precision: (precision + SMART_DECIMAL_HEADROOM)
+                    .clamp(SMART_MIN_DECIMAL_PRECISION, MAX_DECIMAL_PRECISION),
+                scale,
+            },
+            other => other,
+        }
+    }
+
+    fn finish_strict(&self) -> InferredType {
         let nullable = self.null_count > 0 || self.non_null_count == 0;
         let c = self.candidates;
         let sql_type = if self.non_null_count == 0 {
@@ -327,6 +406,17 @@ impl ColumnInferrer {
             SqlType::Varchar(self.max_len)
         };
         InferredType { sql_type, nullable }
+    }
+}
+
+/// A string length with at least 50% spare capacity, rounded up to a power of two.
+fn smart_length(n: usize) -> usize {
+    if n == 0 {
+        SMART_EMPTY_VARCHAR
+    } else {
+        (n + n.div_ceil(2))
+            .next_power_of_two()
+            .max(SMART_MIN_VARCHAR)
     }
 }
 
@@ -507,9 +597,71 @@ mod tests {
         assert!(ColumnInferrer::new().finish().nullable);
     }
 
+    fn smart(values: &[&str]) -> InferredType {
+        let mut inf = ColumnInferrer::new();
+        for v in values {
+            if v.is_empty() {
+                inf.observe_null();
+            } else {
+                inf.observe(v);
+            }
+        }
+        inf.finish_with(Mode::Smart)
+    }
+
+    #[test]
+    fn smart_mode() {
+        let ty = |values: &[&str]| smart(values).sql_type;
+        assert_eq!(ty(&["US", "DE"]), SqlType::Varchar(16));
+        assert_eq!(ty(&["apple", "banana"]), SqlType::Varchar(16));
+        assert_eq!(ty(&[&"x".repeat(20)]), SqlType::Varchar(32));
+        assert_eq!(ty(&[&"x".repeat(100)]), SqlType::Varchar(256));
+        assert_eq!(ty(&[""]), SqlType::Varchar(256));
+        assert_eq!(
+            ty(&["19.99", "1200.50"]),
+            SqlType::Decimal {
+                precision: 18,
+                scale: 2
+            }
+        );
+        assert_eq!(
+            ty(&["1234567890123456789012345678901234567.5"]),
+            SqlType::Decimal {
+                precision: 38,
+                scale: 1
+            }
+        );
+        assert_eq!(ty(&["1", "250000000"]), SqlType::BigInt);
+        assert_eq!(ty(&["1", "-200000000"]), SqlType::Integer);
+        assert_eq!(ty(&["1", "0", "1"]), SqlType::Integer);
+        assert_eq!(ty(&["true", "0"]), SqlType::Boolean);
+        assert_eq!(ty(&["2024-01-01"]), SqlType::Date);
+        assert!(smart(&["1"]).nullable);
+    }
+
+    #[test]
+    fn strict_is_the_default() {
+        let mut inf = ColumnInferrer::new();
+        inf.observe("US");
+        assert_eq!(inf.finish(), inf.finish_with(Mode::Strict));
+        assert_eq!(inf.finish().sql_type, SqlType::Char(2));
+        assert!(!inf.finish().nullable);
+    }
+
     #[test]
     fn merge_matches_sequential() {
-        let values = ["1", "", "abc", "22", "2023-01-01", "x", "1.25", "1e3"];
+        let values = [
+            "1",
+            "",
+            "true",
+            "abc",
+            "22",
+            "2023-01-01",
+            "x",
+            "1.25",
+            "1e3",
+            "900000000",
+        ];
         for split in 0..=values.len() {
             let (left, right) = values.split_at(split);
             let feed = |vals: &[&str]| {

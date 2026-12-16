@@ -41,6 +41,7 @@ Arguments:
 Options:
   -f, --format <FORMAT>          sql (default) | python
   -d, --dialect <DIALECT>        generic (default) | postgres | mysql | sqlite | sqlserver
+  -m, --mode <MODE>              strict (default) | smart; see "Strict and smart modes"
   -t, --table-name <NAME>        Table name (default: file name without extension)
       --delimiter <CHAR>         Field delimiter; `\t` for tab (default: tab for .tsv, else `,`)
       --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
@@ -156,6 +157,34 @@ Notes:
 - **Empty columns** (no non-null values) become `VARCHAR(1)`.
 - **Headers** are trimmed. Blank headers become `column_<n>`, and duplicate names get a numeric
   suffix such as `id_2`.
+
+### Strict and smart modes
+
+`--mode strict` (the default) gives the tightest type that fits the sample exactly. That's ideal
+when the file is the whole dataset. When more rows will arrive later, a type that fits the sample
+exactly is often too tight for the next row. `--mode smart` leaves headroom:
+
+| Strict result                              | Smart result                                                    |
+| ------------------------------------------ | --------------------------------------------------------------- |
+| `CHAR(n)` / `VARCHAR(n)`                   | `VARCHAR(m)`: at least 1.5 × `n`, rounded up to a power of two, minimum 16 |
+| empty column (`VARCHAR(0)`)                | `VARCHAR(256)`                                                   |
+| `DECIMAL(p,s)`                             | `DECIMAL(max(18, p + 4), s)`, capped at 38 digits               |
+| `INTEGER` with values above 214,748,364    | `BIGINT` (within 10× of the 32-bit limit)                       |
+| `BOOLEAN` from only `1`/`0`                | `INTEGER` (the next row might be `2`); columns with `true`/`false` words stay `BOOLEAN` |
+| `NOT NULL`                                 | nullable (a `--pk-column` primary key stays required)           |
+
+Other types are unchanged. For example, `products.csv` above with `--mode smart --dialect postgres`:
+
+```sql
+CREATE TABLE "products" (
+  "id" INTEGER,
+  "product_name" VARCHAR(16),
+  "quantity" BIGINT,
+  "price" NUMERIC(18,2),
+  "entry_date" VARCHAR(32),
+  "last_updated" TIMESTAMP
+);
+```
 
 ### Dialect type mapping
 

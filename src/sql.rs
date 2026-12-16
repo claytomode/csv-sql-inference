@@ -179,6 +179,7 @@ mod tests {
                     name: name.into(),
                     sql_type,
                     nullable,
+                    null_count: u64::from(nullable),
                 })
                 .collect(),
             row_count: 0,
