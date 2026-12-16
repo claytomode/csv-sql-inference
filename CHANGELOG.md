@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- UUID columns (`SqlType::Uuid`): `UUID` in PostgreSQL, `UNIQUEIDENTIFIER` in SQL Server,
+  `CHAR(36)` in MySQL, `uuid.UUID` in SQLModel.
+- JSON columns (`SqlType::Json`) for values that are JSON objects or arrays: `JSONB` in
+  PostgreSQL, `JSON` in MySQL, and `dict | list` with `sa_type=JSON` in SQLModel.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added
