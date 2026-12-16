@@ -45,6 +45,7 @@ Options:
       --delimiter <CHAR>         Field delimiter; `\t` for tab (default: tab for .tsv, else `,`)
       --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
       --trim                     Trim whitespace around fields before inference
+      --float                    Infer FLOAT instead of exact DECIMAL(p,s) for fractional numbers
       --pk-column <COLUMN>       Python only: use an existing column as the primary key
       --pk-create <NAME>         Python only: add an auto-generated integer primary key
   -o, --output <PATH>            Write to a file instead of stdout
@@ -75,7 +76,7 @@ CREATE TABLE "products" (
   "id" INTEGER NOT NULL,
   "product_name" VARCHAR(6) NOT NULL,
   "quantity" BIGINT,
-  "price" FLOAT NOT NULL,
+  "price" DECIMAL(3,2) NOT NULL,
   "entry_date" VARCHAR(12) NOT NULL,
   "last_updated" DATETIME NOT NULL
 );
@@ -83,6 +84,8 @@ CREATE TABLE "products" (
 
 - `quantity` has an empty value, so it is nullable. `20000000000` does not fit in 32 bits, so the
   column is `BIGINT`.
+- `price` holds exact decimals, so it gets `DECIMAL(3,2)`: three digits, two after the point.
+  Pass `--float` to get `FLOAT` instead.
 - `entry_date` contains `invalid-date`, so it falls back to `VARCHAR`.
 
 With a dialect:
@@ -95,7 +98,7 @@ csv-sql-inference products.csv --dialect postgres --table-name inventory
 CREATE TABLE "inventory" (
   "id" INTEGER NOT NULL,
   ...
-  "price" DOUBLE PRECISION NOT NULL,
+  "price" NUMERIC(3,2) NOT NULL,
   ...
   "last_updated" TIMESTAMP NOT NULL
 );
@@ -108,6 +111,8 @@ csv-sql-inference products.csv --format python --pk-column id
 ```
 
 ```python
+from decimal import Decimal
+
 from pydantic import NaiveDatetime
 from sqlmodel import Field, SQLModel
 
@@ -118,7 +123,7 @@ class Products(SQLModel, table=True):
     id: int = Field(primary_key=True)
     product_name: str = Field(max_length=6)
     quantity: int | None = Field(default=None)
-    price: float
+    price: Decimal = Field(max_digits=3, decimal_places=2)
     entry_date: str = Field(max_length=12)
     last_updated: NaiveDatetime
 ```
@@ -133,7 +138,8 @@ strictest to most general:
 | `BOOLEAN`     | `true`, `false`, `t`, `f`, `1`, `0` (case-insensitive)                    |
 | `INTEGER`     | integers that fit in 32 bits                                              |
 | `BIGINT`      | integers that fit in 64 bits                                              |
-| `FLOAT`       | finite decimal or scientific-notation numbers (`NaN` and `inf` excluded)  |
+| `DECIMAL(p,s)` | numbers in plain decimal notation, up to 38 significant digits; `p` and `s` are the smallest that hold every value exactly |
+| `FLOAT`       | finite numbers in scientific notation, or with over 38 digits (`NaN` and `inf` excluded) |
 | `DATETIME`    | `YYYY-MM-DD HH:MM:SS[.fff]`, with a space or `T` separator                |
 | `TIMESTAMP WITH TIME ZONE` | a `DATETIME` followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`     |
 | `DATE`        | `YYYY-MM-DD`                                                              |
@@ -157,6 +163,7 @@ Notes:
 | ------------ | ------------ | ------------------ | ----------------------- | --------- | ---------------------------- |
 | `INTEGER`    | `INTEGER`    | `INTEGER`          | `INT`                   | `INTEGER` | `INT`                        |
 | `BIGINT`     | `BIGINT`     | `BIGINT`           | `BIGINT`                | `INTEGER` | `BIGINT`                     |
+| `DECIMAL(p,s)` | `DECIMAL(p,s)` | `NUMERIC(p,s)`   | `DECIMAL(p,s)`          | `NUMERIC` | `DECIMAL(p,s)`               |
 | `FLOAT`      | `FLOAT`      | `DOUBLE PRECISION` | `DOUBLE`                | `REAL`    | `FLOAT`                      |
 | `CHAR(n)`    | `CHAR(n)`    | `CHAR(n)`          | `CHAR(n)`¹              | `TEXT`    | `NCHAR(n)`²                  |
 | `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR(n)`       | `VARCHAR(n)`¹           | `TEXT`    | `NVARCHAR(n)`²               |

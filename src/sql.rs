@@ -73,6 +73,12 @@ impl Dialect {
             (Self::MySql, T::Float) => "DOUBLE".into(),
             (Self::Sqlite, T::Float) => "REAL".into(),
 
+            (Self::Postgres, T::Decimal { precision, scale }) => {
+                format!("NUMERIC({precision},{scale})")
+            }
+            (Self::Sqlite, T::Decimal { .. }) => "NUMERIC".into(),
+            (_, T::Decimal { precision, scale }) => format!("DECIMAL({precision},{scale})"),
+
             (Self::Sqlite, T::Char(_) | T::Varchar(_) | T::Date | T::Datetime | T::DatetimeTz) => {
                 "TEXT".into()
             }
@@ -204,6 +210,30 @@ mod tests {
         use SqlType as T;
         let cases = [
             (Dialect::Postgres, T::Float, "DOUBLE PRECISION"),
+            (
+                Dialect::Generic,
+                T::Decimal {
+                    precision: 6,
+                    scale: 2,
+                },
+                "DECIMAL(6,2)",
+            ),
+            (
+                Dialect::Postgres,
+                T::Decimal {
+                    precision: 6,
+                    scale: 2,
+                },
+                "NUMERIC(6,2)",
+            ),
+            (
+                Dialect::Sqlite,
+                T::Decimal {
+                    precision: 6,
+                    scale: 2,
+                },
+                "NUMERIC",
+            ),
             (Dialect::Postgres, T::Datetime, "TIMESTAMP"),
             (Dialect::Generic, T::DatetimeTz, "TIMESTAMP WITH TIME ZONE"),
             (Dialect::Postgres, T::DatetimeTz, "TIMESTAMPTZ"),

@@ -115,29 +115,19 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
         if is_pk {
             args.push("primary_key=True".to_owned());
         }
-        if let SqlType::Char(n) | SqlType::Varchar(n) = col.sql_type {
-            args.push(format!("max_length={}", n.max(1)));
+        match col.sql_type {
+            SqlType::Char(n) | SqlType::Varchar(n) => {
+                args.push(format!("max_length={}", n.max(1)));
+            }
+            SqlType::Decimal { precision, scale } => {
+                args.push(format!("max_digits={precision}, decimal_places={scale}"));
+            }
+            _ => {}
         }
         fields.push(field_line(&ident, &col.name, &annotation, &args));
     }
 
-    let mut out = String::new();
-    let needs = |t: SqlType| schema.columns.iter().any(|c| c.sql_type == t);
-    if needs(SqlType::Date) {
-        out.push_str("from datetime import date\n\n");
-    }
-    // SQLModel requires timestamps to declare whether they carry a time zone.
-    let pydantic: Vec<&str> = [
-        ("AwareDatetime", SqlType::DatetimeTz),
-        ("NaiveDatetime", SqlType::Datetime),
-    ]
-    .into_iter()
-    .filter(|&(_, t)| needs(t))
-    .map(|(name, _)| name)
-    .collect();
-    if !pydantic.is_empty() {
-        writeln!(out, "from pydantic import {}", pydantic.join(", ")).unwrap();
-    }
+    let mut out = imports(schema);
     out.push_str("from sqlmodel import Field, SQLModel\n\n\n");
 
     writeln!(
@@ -159,10 +149,43 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
     Ok(out)
 }
 
+/// The `import` lines for the standard-library and Pydantic types `schema` uses.
+fn imports(schema: &Schema) -> String {
+    let mut out = String::new();
+    let needs = |t: SqlType| schema.columns.iter().any(|c| c.sql_type == t);
+    let needs_decimal = schema
+        .columns
+        .iter()
+        .any(|c| matches!(c.sql_type, SqlType::Decimal { .. }));
+    if needs(SqlType::Date) {
+        out.push_str("from datetime import date\n");
+    }
+    if needs_decimal {
+        out.push_str("from decimal import Decimal\n");
+    }
+    if needs(SqlType::Date) || needs_decimal {
+        out.push('\n');
+    }
+    // SQLModel requires timestamps to declare whether they carry a time zone.
+    let pydantic: Vec<&str> = [
+        ("AwareDatetime", SqlType::DatetimeTz),
+        ("NaiveDatetime", SqlType::Datetime),
+    ]
+    .into_iter()
+    .filter(|&(_, t)| needs(t))
+    .map(|(name, _)| name)
+    .collect();
+    if !pydantic.is_empty() {
+        writeln!(out, "from pydantic import {}", pydantic.join(", ")).unwrap();
+    }
+    out
+}
+
 fn python_type(sql_type: SqlType) -> &'static str {
     match sql_type {
         SqlType::Integer | SqlType::BigInt => "int",
         SqlType::Float => "float",
+        SqlType::Decimal { .. } => "Decimal",
         SqlType::Char(_) | SqlType::Varchar(_) => "str",
         SqlType::Date => "date",
         SqlType::Datetime => "NaiveDatetime",
@@ -383,6 +406,28 @@ class SimpleUsers(SQLModel, table=True):
         let s = schema(&[("ts", SqlType::Datetime, true)]);
         let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
         assert!(out.starts_with("from pydantic import NaiveDatetime\nfrom sqlmodel"));
+    }
+
+    #[test]
+    fn decimal_fields() {
+        let s = schema(&[
+            ("d", SqlType::Date, false),
+            (
+                "price",
+                SqlType::Decimal {
+                    precision: 6,
+                    scale: 2,
+                },
+                true,
+            ),
+        ]);
+        let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
+        assert!(out.starts_with(
+            "from datetime import date\nfrom decimal import Decimal\n\nfrom sqlmodel"
+        ));
+        assert!(out.contains(
+            "    price: Decimal | None = Field(default=None, max_digits=6, decimal_places=2)\n"
+        ));
     }
 
     #[test]

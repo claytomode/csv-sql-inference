@@ -23,6 +23,14 @@ pub enum SqlType {
     BigInt,
     /// Double precision floating point number.
     Float,
+    /// Exact fixed-point number with `precision` significant digits, `scale` of them after the
+    /// decimal point.
+    Decimal {
+        /// Total number of significant digits (1–38).
+        precision: u8,
+        /// Number of digits after the decimal point.
+        scale: u8,
+    },
     /// Fixed-length string of exactly `n` characters.
     Char(usize),
     /// Variable-length string of at most `n` characters.
@@ -44,6 +52,7 @@ impl fmt::Display for SqlType {
             Self::Integer => f.write_str("INTEGER"),
             Self::BigInt => f.write_str("BIGINT"),
             Self::Float => f.write_str("FLOAT"),
+            Self::Decimal { precision, scale } => write!(f, "DECIMAL({precision},{scale})"),
             Self::Char(n) => write!(f, "CHAR({n})"),
             Self::Varchar(n) => write!(f, "VARCHAR({n})"),
             Self::Date => f.write_str("DATE"),
@@ -111,12 +120,15 @@ pub struct InferredType {
 /// 1. `BOOLEAN` – every value is one of `true`, `false`, `t`, `f`, `1`, `0` (case-insensitive).
 /// 2. `INTEGER` – every value fits in an `i32`.
 /// 3. `BIGINT`  – every value fits in an `i64`.
-/// 4. `FLOAT`   – every value is a finite decimal number.
-/// 5. `DATETIME` – every value is `YYYY-MM-DD HH:MM:SS[.fff]` (space or `T` separator).
-/// 6. `TIMESTAMP WITH TIME ZONE` – as `DATETIME`, followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`.
-/// 7. `DATE`    – every value is `YYYY-MM-DD`.
-/// 8. `CHAR(n)` – every value has exactly `n` characters.
-/// 9. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
+/// 4. `DECIMAL(p,s)` – every value is a number in plain decimal notation (no exponent) that fits
+///    in 38 significant digits. `p` and `s` are the smallest precision and scale that hold every
+///    value exactly.
+/// 5. `FLOAT`   – every value is a finite number, possibly in scientific notation.
+/// 6. `DATETIME` – every value is `YYYY-MM-DD HH:MM:SS[.fff]` (space or `T` separator).
+/// 7. `TIMESTAMP WITH TIME ZONE` – as `DATETIME`, followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`.
+/// 8. `DATE`    – every value is `YYYY-MM-DD`.
+/// 9. `CHAR(n)` – every value has exactly `n` characters.
+/// 10. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
 ///
 /// Numbers with leading zeros (such as `007` or ZIP code `02134`) are never treated as numeric,
 /// since converting them would lose information. A column with no non-null values is
@@ -126,8 +138,65 @@ pub struct ColumnInferrer {
     candidates: Candidates,
     uniform_length: UniformLength,
     max_len: usize,
+    decimal: DecimalShape,
     non_null_count: u64,
     null_count: u64,
+}
+
+/// Largest precision accepted for `DECIMAL`; supported by every target dialect.
+const MAX_DECIMAL_PRECISION: usize = 38;
+
+/// The digits needed to store every numeric value seen so far as an exact decimal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DecimalShape {
+    /// `false` once a value used scientific notation.
+    exact: bool,
+    integer_digits: usize,
+    fraction_digits: usize,
+}
+
+impl DecimalShape {
+    const fn new() -> Self {
+        Self {
+            exact: true,
+            integer_digits: 0,
+            fraction_digits: 0,
+        }
+    }
+
+    fn observe(&mut self, value: &str) {
+        if !self.exact {
+            return;
+        }
+        if value.contains(['e', 'E']) {
+            self.exact = false;
+            return;
+        }
+        let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
+        let (int_part, frac_part) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+        let int_digits = int_part.trim_start_matches('0').len();
+        self.integer_digits = self.integer_digits.max(int_digits);
+        self.fraction_digits = self.fraction_digits.max(frac_part.len());
+    }
+
+    fn merge(self, other: Self) -> Self {
+        Self {
+            exact: self.exact && other.exact,
+            integer_digits: self.integer_digits.max(other.integer_digits),
+            fraction_digits: self.fraction_digits.max(other.fraction_digits),
+        }
+    }
+
+    fn to_sql_type(self) -> Option<SqlType> {
+        let precision = (self.integer_digits + self.fraction_digits).max(1);
+        if !self.exact || precision > MAX_DECIMAL_PRECISION {
+            return None;
+        }
+        Some(SqlType::Decimal {
+            precision: u8::try_from(precision).ok()?,
+            scale: u8::try_from(self.fraction_digits).ok()?,
+        })
+    }
 }
 
 impl Default for ColumnInferrer {
@@ -143,6 +212,7 @@ impl ColumnInferrer {
             candidates: Candidates::ALL,
             uniform_length: UniformLength::Unknown,
             max_len: 0,
+            decimal: DecimalShape::new(),
             non_null_count: 0,
             null_count: 0,
         }
@@ -176,10 +246,20 @@ impl ColumnInferrer {
                 if c.has(Candidates::BIGINT) && value.parse::<i64>().is_err() {
                     c.clear(Candidates::BIGINT);
                 }
-                if c.has(Candidates::FLOAT) && !is_finite_decimal(value) {
-                    c.clear(Candidates::FLOAT);
+                if c.has(Candidates::FLOAT) {
+                    if is_finite_decimal(value) {
+                        self.decimal.observe(value);
+                    } else {
+                        c.clear(Candidates::FLOAT);
+                    }
                 }
             }
+        }
+
+        // Keep the decimal shape canonical once it can no longer matter, so the state does not
+        // depend on the order values were observed in (see `merge`).
+        if !c.has(Candidates::FLOAT) {
+            self.decimal = DecimalShape::new();
         }
 
         if c.has(Candidates::DATETIME) && !is_datetime(value) {
@@ -201,6 +281,11 @@ impl ColumnInferrer {
         self.candidates.0 &= other.candidates.0;
         self.uniform_length = self.uniform_length.combine(other.uniform_length);
         self.max_len = self.max_len.max(other.max_len);
+        self.decimal = if self.candidates.has(Candidates::FLOAT) {
+            self.decimal.merge(other.decimal)
+        } else {
+            DecimalShape::new()
+        };
         self.non_null_count += other.non_null_count;
         self.null_count += other.null_count;
         self
@@ -229,7 +314,7 @@ impl ColumnInferrer {
         } else if c.has(Candidates::BIGINT) {
             SqlType::BigInt
         } else if c.has(Candidates::FLOAT) {
-            SqlType::Float
+            self.decimal.to_sql_type().unwrap_or(SqlType::Float)
         } else if c.has(Candidates::DATETIME) {
             SqlType::Datetime
         } else if c.has(Candidates::DATETIME_TZ) {
@@ -297,20 +382,35 @@ mod tests {
     }
 
     #[test]
-    fn integer_overflowing_i64_is_float() {
+    fn integer_overflowing_i64_is_decimal() {
         assert_eq!(
             infer_sql_type(&["1", "99999999999999999999"]),
-            SqlType::Float
+            SqlType::Decimal {
+                precision: 20,
+                scale: 0
+            }
         );
     }
 
     #[test]
     fn float() {
-        assert_eq!(infer_sql_type(&["1.0", "2.5", "3.14"]), SqlType::Float);
         assert_eq!(infer_sql_type(&["-0.5", "1e5", "2.0"]), SqlType::Float);
-        assert_eq!(infer_sql_type(&["1", "2.5", "3"]), SqlType::Float);
-        assert_eq!(infer_sql_type(&["10000000000", "2.5"]), SqlType::Float);
-        assert_eq!(infer_sql_type(&["0.5", "-0.25"]), SqlType::Float);
+        assert_eq!(infer_sql_type(&["1.5", "2E-3"]), SqlType::Float);
+        // More than 38 significant digits cannot be an exact DECIMAL.
+        let long = format!("0.{}", "1".repeat(39));
+        assert_eq!(infer_sql_type(&[&long]), SqlType::Float);
+    }
+
+    #[test]
+    fn decimal() {
+        let dec = |precision, scale| SqlType::Decimal { precision, scale };
+        assert_eq!(infer_sql_type(&["1.0", "2.5", "3.14"]), dec(3, 2));
+        assert_eq!(infer_sql_type(&["1", "2.5", "300"]), dec(4, 1));
+        assert_eq!(infer_sql_type(&["10000000000", "2.5"]), dec(12, 1));
+        assert_eq!(infer_sql_type(&["0.5", "-0.25", "+.125"]), dec(3, 3));
+        assert_eq!(infer_sql_type(&["19.99", "1200.50"]), dec(6, 2));
+        assert_eq!(infer_sql_type(&["5."]), dec(1, 0));
+        assert_eq!(infer_sql_type(&["0.0"]), dec(1, 1));
     }
 
     #[test]
@@ -387,7 +487,13 @@ mod tests {
     fn nulls() {
         assert_eq!(infer_sql_type(&[]), SqlType::Varchar(0));
         assert_eq!(infer_sql_type(&["", ""]), SqlType::Varchar(0));
-        assert_eq!(infer_sql_type(&["1.0", ""]), SqlType::Float);
+        assert_eq!(
+            infer_sql_type(&["1.0", ""]),
+            SqlType::Decimal {
+                precision: 2,
+                scale: 1
+            }
+        );
         assert_eq!(infer_sql_type(&["2023-01-01", ""]), SqlType::Date);
     }
 
@@ -403,7 +509,7 @@ mod tests {
 
     #[test]
     fn merge_matches_sequential() {
-        let values = ["1", "", "abc", "22", "2023-01-01", "x"];
+        let values = ["1", "", "abc", "22", "2023-01-01", "x", "1.25", "1e3"];
         for split in 0..=values.len() {
             let (left, right) = values.split_at(split);
             let feed = |vals: &[&str]| {
