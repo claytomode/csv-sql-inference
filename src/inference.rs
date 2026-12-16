@@ -131,6 +131,7 @@ const SMART_MIN_VARCHAR: usize = 16;
 
 /// The result of inferring a single column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct InferredType {
     /// The inferred type.
     pub sql_type: SqlType,

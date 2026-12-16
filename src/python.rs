@@ -9,6 +9,7 @@ use crate::schema::Schema;
 
 /// How the primary key of the generated model is chosen.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum PkStrategy {
     /// Use an existing CSV column (matched by name) as the primary key.
     ExistingColumn(String),

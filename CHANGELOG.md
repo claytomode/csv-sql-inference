@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
 - `Column::null_count` reports the number of nulls in each column.
 - `SqlType` is `#[non_exhaustive]`, so new types can be added without a breaking change.
 - Public `Schema`, `Column`, `InferenceOptions`, `ColumnInferrer` and `Error` types.
+  `InferenceOptions` is built with `InferenceOptions::new().with_*(...)` methods. The public
+  structs and enums are `#[non_exhaustive]`, so later releases can add fields and variants
+  without breaking changes.
 - CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.
 - MIT license.
 - Release workflow: tagging `vX.Y.Z` builds Linux, macOS and Windows binaries, creates a
