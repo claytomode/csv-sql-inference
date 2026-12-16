@@ -30,6 +30,10 @@ All notable changes to this project are documented here. The format follows
 - `infer_schema` returns `Result<Schema, Error>`; `generate_sql` takes a `Schema` and a `Dialect`;
   `generate_sqlmodel_python` is renamed to `generate_sqlmodel` and returns a `Result`.
 
+### Removed
+- The `chrono` dependency (flagged unmaintained by RustSec, RUSTSEC-2026-0543), replaced by a
+  small strict ISO-8601 parser. Dates must now be zero-padded (`2024-01-05`).
+
 ### Fixed
 - Panic when converting table names that start with a non-ASCII character.
 - Errors exit with a non-zero status and a message, without a debug dump.
