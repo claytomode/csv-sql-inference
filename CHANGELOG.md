@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
 - Public `Schema`, `Column`, `InferenceOptions`, `ColumnInferrer` and `Error` types.
 - CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.
 - MIT license.
+- Release workflow: tagging `vX.Y.Z` builds Linux, macOS and Windows binaries, creates a
+  GitHub Release and publishes to crates.io via trusted publishing.
 
 ### Changed
 - The package and binary are renamed to `csv-sql-inference` (kebab-case). The library is
