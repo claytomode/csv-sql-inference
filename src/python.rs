@@ -1,0 +1,414 @@
+//! SQLModel (Python) class generation.
+
+use std::collections::HashSet;
+use std::fmt::Write;
+
+use crate::error::{Error, Result};
+use crate::inference::SqlType;
+use crate::schema::Schema;
+
+/// How the primary key of the generated model is chosen.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PkStrategy {
+    /// Use an existing CSV column (matched by name) as the primary key.
+    ExistingColumn(String),
+    /// Add a new auto-generated integer primary key with this name.
+    CreateColumn(String),
+    /// Do not define a primary key; a `TODO` comment is emitted instead.
+    #[default]
+    None,
+}
+
+/// Python keywords and soft keywords that cannot be used as attribute names.
+const PYTHON_KEYWORDS: &[&str] = &[
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
+
+/// Attribute names that would shadow SQLModel / Pydantic / SQLAlchemy members.
+const RESERVED_ATTRIBUTES: &[&str] = &[
+    "metadata",
+    "registry",
+    "model_config",
+    "model_fields",
+    "model_computed_fields",
+    "dict",
+    "json",
+    "copy",
+    "schema",
+    "schema_json",
+    "validate",
+    "construct",
+    "fields",
+];
+
+/// Generates a SQLModel table class for `schema`.
+///
+/// Column names that are not valid Python identifiers are converted to `snake_case`
+/// identifiers, and mapped back to the original column name with `sa_column_kwargs`.
+/// Nullable columns are typed `T | None` with a `None` default.
+///
+/// # Errors
+///
+/// Returns [`Error::PrimaryKeyNotFound`] if [`PkStrategy::ExistingColumn`] names a column that
+/// does not exist, [`Error::PrimaryKeyNullable`] if that column has null values, and
+/// [`Error::PrimaryKeyCollision`] if [`PkStrategy::CreateColumn`] names an existing column.
+pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> Result<String> {
+    let pk_column = match pk {
+        PkStrategy::ExistingColumn(name) => {
+            let col = schema
+                .columns
+                .iter()
+                .find(|c| c.name == *name)
+                .or_else(|| {
+                    schema
+                        .columns
+                        .iter()
+                        .find(|c| c.name.eq_ignore_ascii_case(name))
+                })
+                .ok_or_else(|| Error::PrimaryKeyNotFound(name.clone()))?;
+            if col.nullable {
+                return Err(Error::PrimaryKeyNullable(col.name.clone()));
+            }
+            Some(col.name.as_str())
+        }
+        PkStrategy::CreateColumn(name) => {
+            if schema
+                .columns
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case(name))
+            {
+                return Err(Error::PrimaryKeyCollision(name.clone()));
+            }
+            None
+        }
+        PkStrategy::None => None,
+    };
+
+    let mut used = HashSet::new();
+    let mut fields = Vec::new();
+
+    if let PkStrategy::CreateColumn(name) = pk {
+        let ident = unique(&python_identifier(name, 0), &mut used);
+        fields.push(field_line(
+            &ident,
+            name,
+            "int",
+            &["primary_key=True".into()],
+        ));
+    }
+
+    for (i, col) in schema.columns.iter().enumerate() {
+        let ident = unique(&python_identifier(&col.name, i), &mut used);
+        let is_pk = pk_column == Some(col.name.as_str());
+        let py_type = python_type(col.sql_type);
+
+        let mut args = Vec::new();
+        let annotation = if col.nullable {
+            args.push("default=None".to_owned());
+            format!("{py_type} | None")
+        } else {
+            py_type.to_owned()
+        };
+        if is_pk {
+            args.push("primary_key=True".to_owned());
+        }
+        if let SqlType::Char(n) | SqlType::Varchar(n) = col.sql_type {
+            args.push(format!("max_length={}", n.max(1)));
+        }
+        fields.push(field_line(&ident, &col.name, &annotation, &args));
+    }
+
+    let mut out = String::new();
+    let needs = |t: SqlType| schema.columns.iter().any(|c| c.sql_type == t);
+    if needs(SqlType::Date) {
+        out.push_str("from datetime import date\n\n");
+    }
+    // Inferred timestamps carry no time zone; SQLModel requires naive datetimes to be
+    // declared explicitly.
+    if needs(SqlType::Datetime) {
+        out.push_str("from pydantic import NaiveDatetime\n");
+    }
+    out.push_str("from sqlmodel import Field, SQLModel\n\n\n");
+
+    writeln!(
+        out,
+        "class {}(SQLModel, table=True):",
+        class_name(table_name)
+    )
+    .unwrap();
+    writeln!(out, "    __tablename__ = {}", python_string(table_name)).unwrap();
+    if !fields.is_empty() {
+        out.push('\n');
+    }
+    for line in &fields {
+        out.push_str(line);
+    }
+    if matches!(pk, PkStrategy::None) {
+        out.push_str("\n    # TODO: SQLModel tables require a primary key; mark a field with primary_key=True.\n");
+    }
+    Ok(out)
+}
+
+fn python_type(sql_type: SqlType) -> &'static str {
+    match sql_type {
+        SqlType::Integer | SqlType::BigInt => "int",
+        SqlType::Float => "float",
+        SqlType::Char(_) | SqlType::Varchar(_) => "str",
+        SqlType::Date => "date",
+        SqlType::Datetime => "NaiveDatetime",
+        SqlType::Boolean => "bool",
+    }
+}
+
+fn field_line(ident: &str, column: &str, annotation: &str, args: &[String]) -> String {
+    let mut args = args.to_vec();
+    if ident != column {
+        args.push(format!(
+            "sa_column_kwargs={{\"name\": {}}}",
+            python_string(column)
+        ));
+    }
+    if args.is_empty() {
+        format!("    {ident}: {annotation}\n")
+    } else {
+        format!("    {ident}: {annotation} = Field({})\n", args.join(", "))
+    }
+}
+
+/// Converts an arbitrary column name into a valid, non-reserved `snake_case` Python identifier.
+fn python_identifier(name: &str, index: usize) -> String {
+    let mut ident = String::with_capacity(name.len());
+    let mut prev_lower_or_digit = false;
+    for ch in name.chars() {
+        if ch.is_alphanumeric() {
+            if ch.is_uppercase() && prev_lower_or_digit {
+                ident.push('_');
+            }
+            ident.extend(ch.to_lowercase());
+            prev_lower_or_digit = ch.is_lowercase() || ch.is_numeric();
+        } else {
+            if !ident.ends_with('_') {
+                ident.push('_');
+            }
+            prev_lower_or_digit = false;
+        }
+    }
+    let ident = ident.trim_matches('_');
+    let mut ident = if ident.is_empty() {
+        format!("column_{}", index + 1)
+    } else if ident.starts_with(|c: char| c.is_numeric()) {
+        // Leading underscores make Pydantic treat a field as private, so prefix instead.
+        format!("col_{ident}")
+    } else {
+        ident.to_owned()
+    };
+    if PYTHON_KEYWORDS.contains(&ident.as_str()) || RESERVED_ATTRIBUTES.contains(&ident.as_str()) {
+        ident.push('_');
+    }
+    ident
+}
+
+fn unique(base: &str, used: &mut HashSet<String>) -> String {
+    let mut candidate = base.to_owned();
+    let mut suffix = 2;
+    while !used.insert(candidate.clone()) {
+        candidate = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    candidate
+}
+
+/// Converts a table name into a `PascalCase` Python class name.
+fn class_name(table_name: &str) -> String {
+    let mut name: String = table_name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first
+                    .to_uppercase()
+                    .chain(chars.flat_map(char::to_lowercase))
+                    .collect()
+            })
+        })
+        .collect();
+    if name.is_empty() || name.starts_with(|c: char| c.is_numeric()) {
+        name.insert_str(0, "Table");
+    }
+    if PYTHON_KEYWORDS.contains(&name.as_str()) {
+        name.push('_');
+    }
+    name
+}
+
+/// Renders a Python string literal.
+fn python_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => write!(out, "\\u{:04x}", u32::from(c)).unwrap(),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::Column;
+
+    fn schema(cols: &[(&str, SqlType, bool)]) -> Schema {
+        Schema {
+            columns: cols
+                .iter()
+                .map(|&(name, sql_type, nullable)| Column {
+                    name: name.into(),
+                    sql_type,
+                    nullable,
+                })
+                .collect(),
+            row_count: 0,
+        }
+    }
+
+    #[test]
+    fn simple_model_without_pk() {
+        let s = schema(&[
+            ("name", SqlType::Varchar(50), true),
+            ("age", SqlType::Integer, false),
+        ]);
+        let expected = r#"from sqlmodel import Field, SQLModel
+
+
+class SimpleUsers(SQLModel, table=True):
+    __tablename__ = "simple_users"
+
+    name: str | None = Field(default=None, max_length=50)
+    age: int
+
+    # TODO: SQLModel tables require a primary key; mark a field with primary_key=True.
+"#;
+        assert_eq!(
+            generate_sqlmodel("simple_users", &s, &PkStrategy::None).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn existing_pk() {
+        let s = schema(&[
+            ("id", SqlType::Integer, false),
+            ("price", SqlType::Float, true),
+        ]);
+        let out =
+            generate_sqlmodel("products", &s, &PkStrategy::ExistingColumn("id".into())).unwrap();
+        assert!(
+            out.contains("    id: int = Field(primary_key=True)\n"),
+            "{out}"
+        );
+        assert!(out.contains("    price: float | None = Field(default=None)\n"));
+        assert!(!out.contains("TODO"));
+    }
+
+    #[test]
+    fn existing_pk_errors() {
+        let s = schema(&[("id", SqlType::Integer, true)]);
+        assert!(matches!(
+            generate_sqlmodel("t", &s, &PkStrategy::ExistingColumn("missing".into())),
+            Err(Error::PrimaryKeyNotFound(_))
+        ));
+        assert!(matches!(
+            generate_sqlmodel("t", &s, &PkStrategy::ExistingColumn("id".into())),
+            Err(Error::PrimaryKeyNullable(_))
+        ));
+    }
+
+    #[test]
+    fn created_pk() {
+        let s = schema(&[("item_name", SqlType::Varchar(50), true)]);
+        let out =
+            generate_sqlmodel("items", &s, &PkStrategy::CreateColumn("item_id".into())).unwrap();
+        assert!(
+            out.contains("    item_id: int = Field(primary_key=True)\n    item_name: str | None")
+        );
+        assert!(matches!(
+            generate_sqlmodel("items", &s, &PkStrategy::CreateColumn("Item_Name".into())),
+            Err(Error::PrimaryKeyCollision(_))
+        ));
+    }
+
+    #[test]
+    fn imports_only_what_is_used() {
+        let s = schema(&[
+            ("d", SqlType::Date, true),
+            ("ts", SqlType::Datetime, true),
+            ("ok", SqlType::Boolean, true),
+        ]);
+        let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
+        assert!(out.starts_with(
+            "from datetime import date\n\nfrom pydantic import NaiveDatetime\nfrom sqlmodel"
+        ));
+        assert!(out.contains("    d: date | None = Field(default=None)\n"));
+        assert!(out.contains("    ts: NaiveDatetime | None = Field(default=None)\n"));
+        assert!(out.contains("    ok: bool | None = Field(default=None)\n"));
+
+        let s = schema(&[("ts", SqlType::Datetime, true)]);
+        let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
+        assert!(out.starts_with("from pydantic import NaiveDatetime\nfrom sqlmodel"));
+    }
+
+    #[test]
+    fn awkward_column_names_are_mapped() {
+        let s = schema(&[
+            ("Order ID", SqlType::Integer, false),
+            ("class", SqlType::Integer, false),
+            ("2nd \"value\"", SqlType::Integer, false),
+            ("metadata", SqlType::Integer, false),
+            ("order_id", SqlType::Integer, false),
+        ]);
+        let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
+        assert!(
+            out.contains(r#"    order_id: int = Field(sa_column_kwargs={"name": "Order ID"})"#)
+        );
+        assert!(out.contains(r#"    class_: int = Field(sa_column_kwargs={"name": "class"})"#));
+        assert!(out.contains(
+            r#"    col_2nd_value: int = Field(sa_column_kwargs={"name": "2nd \"value\""})"#
+        ));
+        assert!(
+            out.contains(r#"    metadata_: int = Field(sa_column_kwargs={"name": "metadata"})"#)
+        );
+        assert!(
+            out.contains(r#"    order_id_2: int = Field(sa_column_kwargs={"name": "order_id"})"#)
+        );
+    }
+
+    #[test]
+    fn identifiers() {
+        assert_eq!(python_identifier("TransactionID", 0), "transaction_id");
+        assert_eq!(python_identifier("ShipTimestamp", 0), "ship_timestamp");
+        assert_eq!(python_identifier("  ", 3), "column_4");
+        assert_eq!(python_identifier("café au lait", 0), "café_au_lait");
+    }
+
+    #[test]
+    fn class_names() {
+        assert_eq!(class_name("simple_users"), "SimpleUsers");
+        assert_eq!(class_name("my-data.v2"), "MyDataV2");
+        assert_eq!(class_name("2024_sales"), "Table2024Sales");
+        assert_eq!(class_name("élan"), "Élan");
+        assert_eq!(class_name("none"), "None_");
+        assert_eq!(class_name(""), "Table");
+    }
+}

@@ -1,61 +1,202 @@
-use std::fs::File;
-use std::io::{self, BufReader};
-use std::path::PathBuf;
+//! Command-line interface for `csv_sql_inference`.
 
-use clap::Parser;
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, ValueEnum};
 use csv_sql_inference::{
-    generate_sql, generate_sqlmodel_python, infer_schema, python_generator::PkStrategy,
+    Dialect, InferenceOptions, PkStrategy, generate_sql, generate_sqlmodel, infer_schema_with,
 };
 
+/// Infer SQL column types from a CSV file and print a CREATE TABLE statement or SQLModel class.
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Cli {
-    /// path to the csv file
-    #[arg(required = true)]
-    file_path: PathBuf,
+    /// Path to the CSV file, or `-` to read from standard input.
+    file: PathBuf,
 
-    /// generate python sqlmodel code instead of sql ddl
-    #[arg(long)]
+    /// Output format.
+    #[arg(short, long, value_enum, default_value_t = Format::Sql)]
+    format: Format,
+
+    /// Shorthand for `--format python`.
+    #[arg(long, conflicts_with = "format", hide = true)]
     python: bool,
 
-    /// specify an existing column name to use as the primary key for python sqlmodel
-    #[arg(long, group = "pk_option")]
+    /// SQL dialect used for `--format sql`.
+    #[arg(short, long, value_enum, default_value_t = DialectArg::Generic)]
+    dialect: DialectArg,
+
+    /// Table name. Defaults to the file name without its extension.
+    #[arg(short, long)]
+    table_name: Option<String>,
+
+    /// Field delimiter (a single byte; use `\t` for tab). Defaults to tab for `.tsv` files
+    /// and `,` otherwise.
+    #[arg(long, value_parser = parse_delimiter)]
+    delimiter: Option<u8>,
+
+    /// Treat this value as NULL, in addition to empty fields. May be repeated.
+    #[arg(long = "null", value_name = "VALUE")]
+    null_values: Vec<String>,
+
+    /// Trim leading and trailing whitespace from fields before inference.
+    #[arg(long)]
+    trim: bool,
+
+    /// Existing column to use as the primary key (Python output only).
+    #[arg(long, group = "pk")]
     pk_column: Option<String>,
 
-    /// specify a name for a new auto-generated identity primary key for python sqlmodel
-    #[arg(long, group = "pk_option")]
+    /// Name of a new auto-generated integer primary key (Python output only).
+    #[arg(long, group = "pk")]
     pk_create: Option<String>,
+
+    /// Write output to this file instead of standard output.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
 }
 
-fn main() -> io::Result<()> {
-    let cli = Cli::parse();
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum Format {
+    /// SQL `CREATE TABLE` statement.
+    Sql,
+    /// Python SQLModel class.
+    Python,
+}
 
-    let file = File::open(&cli.file_path)?;
-    let reader = BufReader::new(file);
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum DialectArg {
+    Generic,
+    Postgres,
+    Mysql,
+    Sqlite,
+    Sqlserver,
+}
 
-    let (headers, inferred_types) = infer_schema(reader)?;
-    // derive table name from the file path, or use a default
-    let table_name = cli
-        .file_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("my_table");
+impl From<DialectArg> for Dialect {
+    fn from(arg: DialectArg) -> Self {
+        match arg {
+            DialectArg::Generic => Self::Generic,
+            DialectArg::Postgres => Self::Postgres,
+            DialectArg::Mysql => Self::MySql,
+            DialectArg::Sqlite => Self::Sqlite,
+            DialectArg::Sqlserver => Self::SqlServer,
+        }
+    }
+}
 
-    if cli.python {
-        let pk_strategy = if let Some(col_name) = cli.pk_column {
-            PkStrategy::ExistingColumn(col_name)
-        } else if let Some(col_name) = cli.pk_create {
-            PkStrategy::CreateColumn(col_name)
-        } else {
-            PkStrategy::None
-        };
-        let python_code =
-            generate_sqlmodel_python(table_name, &headers, &inferred_types, &pk_strategy);
-        println!("{}", python_code);
+fn parse_delimiter(s: &str) -> Result<u8, String> {
+    match s {
+        "\\t" | "tab" => Ok(b'\t'),
+        _ => match s.as_bytes() {
+            [b] => Ok(*b),
+            _ => Err("delimiter must be a single ASCII character".into()),
+        },
+    }
+}
+
+fn is_stdin(path: &Path) -> bool {
+    path.as_os_str() == "-"
+}
+
+fn run(cli: Cli) -> Result<()> {
+    let format = if cli.python {
+        Format::Python
     } else {
-        let sql_statement = generate_sql(table_name, &headers, &inferred_types);
-        println!("{}", sql_statement);
+        cli.format
+    };
+    if format != Format::Python && (cli.pk_column.is_some() || cli.pk_create.is_some()) {
+        bail!("--pk-column and --pk-create can only be used with --format python");
     }
 
-    Ok(())
+    let is_tsv = cli
+        .file
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"));
+    let options = InferenceOptions {
+        delimiter: cli.delimiter.unwrap_or(if is_tsv { b'\t' } else { b',' }),
+        trim: cli.trim,
+        null_values: cli.null_values,
+        ..InferenceOptions::default()
+    };
+
+    let (input, source): (Box<dyn Read>, String) = if is_stdin(&cli.file) {
+        (Box::new(io::stdin().lock()), "standard input".into())
+    } else {
+        let file = File::open(&cli.file)
+            .with_context(|| format!("failed to open {}", cli.file.display()))?;
+        (Box::new(file), cli.file.display().to_string())
+    };
+    let schema = infer_schema_with(BufReader::with_capacity(1 << 16, input), &options)
+        .with_context(|| format!("failed to infer schema from {source}"))?;
+
+    let table_name = match cli.table_name {
+        Some(name) => name,
+        None if is_stdin(&cli.file) => "my_table".to_owned(),
+        None => cli
+            .file
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "my_table".to_owned()),
+    };
+
+    let rendered = match format {
+        Format::Sql => generate_sql(&table_name, &schema, cli.dialect.into()),
+        Format::Python => {
+            let pk = match (cli.pk_column, cli.pk_create) {
+                (Some(col), _) => PkStrategy::ExistingColumn(col),
+                (_, Some(col)) => PkStrategy::CreateColumn(col),
+                _ => PkStrategy::None,
+            };
+            generate_sqlmodel(&table_name, &schema, &pk)?
+        }
+    };
+
+    if let Some(path) = cli.output {
+        return std::fs::write(&path, rendered)
+            .with_context(|| format!("failed to write {}", path.display()));
+    }
+    let mut out = BufWriter::new(io::stdout().lock());
+    match out
+        .write_all(rendered.as_bytes())
+        .and_then(|()| out.flush())
+    {
+        // Exiting quietly when piped into e.g. `head` is the conventional behaviour.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.context("failed to write to standard output"),
+    }
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn delimiters() {
+        assert_eq!(parse_delimiter(";"), Ok(b';'));
+        assert_eq!(parse_delimiter("\\t"), Ok(b'\t'));
+        assert!(parse_delimiter(",,").is_err());
+        assert!(parse_delimiter("é").is_err());
+    }
 }
