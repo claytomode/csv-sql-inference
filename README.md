@@ -51,8 +51,8 @@ Options:
       --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
       --trim                     Trim whitespace around fields before inference
       --float                    Infer FLOAT instead of exact DECIMAL(p,s) for fractional numbers
-      --pk-column <COLUMN>       Python only: use an existing column as the primary key
-      --pk-create <NAME>         Python only: add an auto-generated integer primary key
+      --pk-column <COLUMN>       Use an existing column as the primary key (`auto` picks one)
+      --pk-create <NAME>         Add an auto-generated integer primary key
   -o, --output <PATH>            Write to a file instead of stdout
 ```
 
@@ -108,6 +108,17 @@ CREATE TABLE "inventory" (
   "last_updated" TIMESTAMP NOT NULL
 );
 ```
+
+### Primary keys
+
+`--pk-column id` makes an existing column the primary key, and `--pk-create row_id` adds an
+auto-generated one (`GENERATED ALWAYS AS IDENTITY`, `AUTO_INCREMENT`, `AUTOINCREMENT` or
+`IDENTITY(1,1)`, depending on the dialect). Both work for SQL and Python output.
+
+`--pk-column auto` picks a column for you: one whose values are all present and distinct,
+with an integer, UUID or short text type, preferring names like `id`, `OrderID` or
+`user_key`. It prints which column it chose to stderr, or a warning if none qualifies.
+Uniqueness is checked for up to about a million rows and values up to 64 bytes.
 
 As a SQLModel class:
 

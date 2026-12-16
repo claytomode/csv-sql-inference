@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::inference::SqlType;
 use crate::schema::Schema;
 
@@ -57,36 +57,7 @@ const RESERVED_ATTRIBUTES: &[&str] = &[
 /// does not exist, [`Error::PrimaryKeyNullable`] if that column has null values, and
 /// [`Error::PrimaryKeyCollision`] if [`PkStrategy::CreateColumn`] names an existing column.
 pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> Result<String> {
-    let pk_column = match pk {
-        PkStrategy::ExistingColumn(name) => {
-            let col = schema
-                .columns
-                .iter()
-                .find(|c| c.name == *name)
-                .or_else(|| {
-                    schema
-                        .columns
-                        .iter()
-                        .find(|c| c.name.eq_ignore_ascii_case(name))
-                })
-                .ok_or_else(|| Error::PrimaryKeyNotFound(name.clone()))?;
-            if col.null_count > 0 {
-                return Err(Error::PrimaryKeyNullable(col.name.clone()));
-            }
-            Some(col.name.as_str())
-        }
-        PkStrategy::CreateColumn(name) => {
-            if schema
-                .columns
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(name))
-            {
-                return Err(Error::PrimaryKeyCollision(name.clone()));
-            }
-            None
-        }
-        PkStrategy::None => None,
-    };
+    let pk_column = schema.resolve_primary_key(pk)?.map(|c| c.name.as_str());
 
     let mut used = HashSet::new();
     let mut fields = Vec::new();
@@ -148,6 +119,14 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
     }
     if matches!(pk, PkStrategy::None) {
         out.push_str("\n    # TODO: SQLModel tables require a primary key; mark a field with primary_key=True.\n");
+        if let Some(col) = schema.suggested_primary_key() {
+            writeln!(
+                out,
+                "    # {:?} is unique and never empty, so it is a good candidate.",
+                col.name
+            )
+            .unwrap();
+        }
     }
     Ok(out)
 }
@@ -316,6 +295,7 @@ fn python_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::schema::Column;
 
     fn schema(cols: &[(&str, SqlType, bool)]) -> Schema {
@@ -327,6 +307,7 @@ mod tests {
                     sql_type,
                     nullable,
                     null_count: u64::from(nullable),
+                    unique: None,
                 })
                 .collect(),
             row_count: 0,

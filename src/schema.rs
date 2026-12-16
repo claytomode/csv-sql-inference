@@ -1,6 +1,7 @@
 //! Reading CSV input and inferring a table schema from it.
 
 use std::collections::HashSet;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hasher};
 use std::io::Read;
 
 use csv::{ReaderBuilder, StringRecord, Trim};
@@ -8,9 +9,17 @@ use rayon::prelude::*;
 
 use crate::error::{Error, Result};
 use crate::inference::{ColumnInferrer, InferredType, Mode, SqlType};
+use crate::python::PkStrategy;
 
 /// Number of records buffered before they are inferred in parallel.
 const BATCH_SIZE: usize = 16 * 1024;
+
+/// Uniqueness is tracked for at most this many distinct values per column (about 16 MB each);
+/// beyond that a column's uniqueness is reported as unknown.
+const MAX_UNIQUENESS_TRACKED: usize = 1 << 20;
+
+/// Values longer than this many bytes are not plausible keys, so their column is not tracked.
+const MAX_KEY_LEN: usize = 64;
 
 /// Options controlling how CSV input is read and interpreted.
 ///
@@ -40,6 +49,9 @@ pub struct InferenceOptions {
     pub prefer_float: bool,
     /// Values that represent SQL `NULL` in addition to the empty string. Compared exactly.
     pub null_values: Vec<String>,
+    /// Check which columns are unique, filling in [`Column::unique`]. Off by default because it
+    /// makes inference noticeably slower.
+    pub track_uniqueness: bool,
 }
 
 impl Default for InferenceOptions {
@@ -51,6 +63,7 @@ impl Default for InferenceOptions {
             mode: Mode::Strict,
             prefer_float: false,
             null_values: Vec::new(),
+            track_uniqueness: false,
         }
     }
 }
@@ -97,6 +110,14 @@ impl InferenceOptions {
         self
     }
 
+    /// Sets whether to check which columns are unique. Needed for
+    /// [`Schema::suggested_primary_key`].
+    #[must_use]
+    pub fn with_track_uniqueness(mut self, track: bool) -> Self {
+        self.track_uniqueness = track;
+        self
+    }
+
     /// Adds a value that represents `NULL`, in addition to the empty string.
     #[must_use]
     pub fn with_null_value(mut self, value: impl Into<String>) -> Self {
@@ -130,6 +151,11 @@ pub struct Column {
     pub nullable: bool,
     /// Number of null values in the input.
     pub null_count: u64,
+    /// Whether every value is non-null and distinct: `Some(true)` if so, `Some(false)` if a
+    /// null or duplicate was found, and `None` if it was not checked
+    /// ([`InferenceOptions::track_uniqueness`] off, values longer than 64 bytes, or more than
+    /// about a million rows).
+    pub unique: Option<bool>,
 }
 
 /// The inferred schema of a CSV file.
@@ -146,6 +172,78 @@ impl Schema {
     /// Returns the column with the given name, if any.
     pub fn column(&self, name: &str) -> Option<&Column> {
         self.columns.iter().find(|c| c.name == name)
+    }
+
+    /// The column that best fits as a primary key, if any.
+    ///
+    /// A candidate must be unique and never null (see [`Column::unique`]) and have an integer,
+    /// UUID or string type. Among candidates, a column named `id` is preferred, then names
+    /// ending in `id`, `uuid` or `key` (`order_id`, `OrderID`, `user_key`), then integer and UUID
+    /// types over strings, then the leftmost column.
+    pub fn suggested_primary_key(&self) -> Option<&Column> {
+        if self.row_count == 0 {
+            return None;
+        }
+        self.columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.unique == Some(true)
+                    && c.null_count == 0
+                    && matches!(
+                        c.sql_type,
+                        SqlType::Integer
+                            | SqlType::BigInt
+                            | SqlType::Uuid
+                            | SqlType::Char(_)
+                            | SqlType::Varchar(_)
+                    )
+            })
+            .min_by_key(|&(i, c)| {
+                let words = name_words(&c.name);
+                let name_rank = match words.as_slice() {
+                    [only] if only == "id" => 0,
+                    [.., last] if matches!(last.as_str(), "id" | "uuid" | "key") => 1,
+                    _ => 2,
+                };
+                let type_rank =
+                    u8::from(matches!(c.sql_type, SqlType::Char(_) | SqlType::Varchar(_)));
+                (name_rank, type_rank, i)
+            })
+            .map(|(_, c)| c)
+    }
+
+    /// Validates `pk` against the columns and returns the existing column it names, if any.
+    pub(crate) fn resolve_primary_key(&self, pk: &PkStrategy) -> Result<Option<&Column>> {
+        match pk {
+            PkStrategy::ExistingColumn(name) => {
+                let col = self
+                    .columns
+                    .iter()
+                    .find(|c| c.name == *name)
+                    .or_else(|| {
+                        self.columns
+                            .iter()
+                            .find(|c| c.name.eq_ignore_ascii_case(name))
+                    })
+                    .ok_or_else(|| Error::PrimaryKeyNotFound(name.clone()))?;
+                if col.null_count > 0 {
+                    return Err(Error::PrimaryKeyNullable(col.name.clone()));
+                }
+                Ok(Some(col))
+            }
+            PkStrategy::CreateColumn(name) => {
+                if self
+                    .columns
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(name))
+                {
+                    return Err(Error::PrimaryKeyCollision(name.clone()));
+                }
+                Ok(None)
+            }
+            PkStrategy::None => Ok(None),
+        }
     }
 
     /// Column types in header order.
@@ -193,6 +291,12 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
     let mut inferrers = vec![ColumnInferrer::new(); width];
     let mut batch: Vec<StringRecord> = vec![StringRecord::new(); BATCH_SIZE];
     let mut row_count = 0u64;
+    let initial = if options.track_uniqueness {
+        Uniqueness::new()
+    } else {
+        Uniqueness::Unknown
+    };
+    let mut uniqueness = vec![initial; width];
 
     loop {
         let mut filled = 0;
@@ -225,6 +329,22 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
             );
         inferrers = merge_all(inferrers, &partial);
 
+        // Hashing runs in parallel across rows; only the set insertions are sequential.
+        let rows = &batch[..filled];
+        for (i, tracker) in uniqueness.iter_mut().enumerate() {
+            if !tracker.is_tracking() {
+                continue;
+            }
+            if rows.par_iter().any(|r| is_null(&r[i])) {
+                *tracker = Uniqueness::NotUnique;
+            } else if rows.par_iter().any(|r| r[i].len() > MAX_KEY_LEN) {
+                *tracker = Uniqueness::Unknown;
+            } else {
+                let fingerprints: Vec<u64> = rows.par_iter().map(|r| fingerprint(&r[i])).collect();
+                tracker.insert_all(&fingerprints);
+            }
+        }
+
         if filled < BATCH_SIZE {
             break;
         }
@@ -233,8 +353,8 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
     let names = normalize_names(&headers);
     let columns = names
         .into_iter()
-        .zip(&inferrers)
-        .map(|(name, inferrer)| {
+        .zip(inferrers.iter().zip(&uniqueness))
+        .map(|(name, (inferrer, uniqueness))| {
             let InferredType {
                 mut sql_type,
                 nullable,
@@ -247,11 +367,102 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
                 sql_type,
                 nullable,
                 null_count: inferrer.null_count(),
+                unique: uniqueness.result(),
             }
         })
         .collect();
 
     Ok(Schema { columns, row_count })
+}
+
+/// Tracks whether every value in a column is non-null and distinct.
+#[derive(Debug, Clone)]
+enum Uniqueness {
+    Tracking(HashSet<u64, BuildHasherDefault<IdentityHasher>>),
+    NotUnique,
+    Unknown,
+}
+
+impl Uniqueness {
+    fn new() -> Self {
+        Self::Tracking(HashSet::default())
+    }
+
+    fn is_tracking(&self) -> bool {
+        matches!(self, Self::Tracking(_))
+    }
+
+    fn insert_all(&mut self, fingerprints: &[u64]) {
+        let Self::Tracking(seen) = self else { return };
+        if seen.len() + fingerprints.len() > MAX_UNIQUENESS_TRACKED {
+            *self = Self::Unknown;
+            return;
+        }
+        seen.reserve(fingerprints.len());
+        if !fingerprints.iter().all(|&f| seen.insert(f)) {
+            *self = Self::NotUnique;
+        }
+    }
+
+    fn result(&self) -> Option<bool> {
+        match self {
+            Self::Tracking(_) => Some(true),
+            Self::NotUnique => Some(false),
+            Self::Unknown => None,
+        }
+    }
+}
+
+/// A 64-bit fingerprint of a value. Collisions are vanishingly unlikely at the tracked sizes,
+/// and could only make a unique column look non-unique, never the reverse.
+fn fingerprint(value: &str) -> u64 {
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(value)
+}
+
+/// Fingerprints are already well-mixed hashes, so the set uses them directly instead of
+/// hashing them a second time.
+#[derive(Default)]
+struct IdentityHasher(u64);
+
+impl Hasher for IdentityHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.rotate_left(8) ^ u64::from(b);
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.0 = n;
+    }
+}
+
+/// Splits a column name into lowercase words at `_`, punctuation and camelCase boundaries.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut prev_lower = false;
+    for ch in name.chars() {
+        if !ch.is_alphanumeric() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if ch.is_uppercase() && prev_lower && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        current.extend(ch.to_lowercase());
+        prev_lower = ch.is_lowercase() || ch.is_numeric();
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
 }
 
 fn merge_all(a: Vec<ColumnInferrer>, b: &[ColumnInferrer]) -> Vec<ColumnInferrer> {
@@ -285,7 +496,11 @@ mod tests {
     use super::*;
 
     fn infer(csv: &str) -> Schema {
-        infer_schema(csv.as_bytes()).unwrap()
+        infer_schema_with(
+            csv.as_bytes(),
+            &InferenceOptions::new().with_track_uniqueness(true),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -392,6 +607,64 @@ mod tests {
         assert!(schema.columns.iter().all(|c| c.nullable));
         let nulls: Vec<u64> = schema.columns.iter().map(|c| c.null_count).collect();
         assert_eq!(nulls, [0, 1]);
+    }
+
+    #[test]
+    fn uniqueness() {
+        let schema = infer("id,dup,with_null,long\n1,a,x,short\n2,a,,short2\n3,b,y,short3\n");
+        let unique: Vec<Option<bool>> = schema.columns.iter().map(|c| c.unique).collect();
+        assert_eq!(unique, [Some(true), Some(false), Some(false), Some(true)]);
+
+        let long = "x".repeat(MAX_KEY_LEN + 1);
+        let schema = infer(&format!("v\n{long}\n"));
+        assert_eq!(schema.columns[0].unique, None);
+    }
+
+    #[test]
+    fn uniqueness_off_by_default() {
+        let schema = infer_schema("id\n1\n2\n".as_bytes()).unwrap();
+        assert_eq!(schema.columns[0].unique, None);
+        assert!(schema.suggested_primary_key().is_none());
+    }
+
+    #[test]
+    fn uniqueness_spans_batches() {
+        use std::fmt::Write;
+        let mut csv = String::from("n,m\n");
+        for i in 0..BATCH_SIZE + 10 {
+            writeln!(csv, "{i},{}", i % (BATCH_SIZE + 5)).unwrap();
+        }
+        let schema = infer(&csv);
+        assert_eq!(schema.columns[0].unique, Some(true));
+        // `m` repeats only after the first batch boundary.
+        assert_eq!(schema.columns[1].unique, Some(false));
+    }
+
+    #[test]
+    fn suggested_primary_key() {
+        let pk = |csv: &str| infer(csv).suggested_primary_key().map(|c| c.name.clone());
+        assert_eq!(pk("name,id\nx,1\ny,2\n").as_deref(), Some("id"));
+        assert_eq!(pk("name,OrderID\nx,1\ny,2\n").as_deref(), Some("OrderID"));
+        assert_eq!(
+            pk("code,user_key\nab,k1\ncd,k2\n").as_deref(),
+            Some("user_key")
+        );
+        // Integers beat strings when no name hints at a key.
+        assert_eq!(pk("name,n\nx,1\ny,2\n").as_deref(), Some("n"));
+        assert_eq!(pk("name,score\nx,1.5\ny,2.5\n").as_deref(), Some("name"));
+        // Duplicates or nulls disqualify a column.
+        assert_eq!(pk("id,v\n1,a\n1,b\n").as_deref(), Some("v"));
+        assert_eq!(pk("id\n1\n\n").as_deref(), None);
+        assert_eq!(pk("paid\n1\n2\n").as_deref(), Some("paid"));
+        assert_eq!(pk("id\n").as_deref(), None);
+    }
+
+    #[test]
+    fn name_word_splitting() {
+        assert_eq!(name_words("OrderID"), ["order", "id"]);
+        assert_eq!(name_words("userKey"), ["user", "key"]);
+        assert_eq!(name_words("ship-date 2"), ["ship", "date", "2"]);
+        assert_eq!(name_words("paid"), ["paid"]);
     }
 
     #[test]
