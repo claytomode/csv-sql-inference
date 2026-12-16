@@ -3,7 +3,9 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::error::Result;
 use crate::inference::SqlType;
+use crate::python::PkStrategy;
 use crate::schema::Schema;
 
 /// Target SQL dialect for DDL generation.
@@ -55,6 +57,17 @@ impl Dialect {
         }
     }
 
+    /// An auto-incrementing integer primary key column definition (without the column name).
+    pub fn identity_primary_key(self) -> &'static str {
+        match self {
+            Self::Generic | Self::Postgres => "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
+            Self::MySql => "BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY",
+            // SQLite only auto-increments a column declared exactly `INTEGER PRIMARY KEY`.
+            Self::Sqlite => "INTEGER PRIMARY KEY AUTOINCREMENT",
+            Self::SqlServer => "BIGINT IDENTITY(1,1) PRIMARY KEY",
+        }
+    }
+
     /// Renders a column type in this dialect.
     // Arms are grouped by SQL type for readability, so some bodies repeat.
     #[allow(clippy::match_same_arms)]
@@ -79,9 +92,16 @@ impl Dialect {
             (Self::Sqlite, T::Decimal { .. }) => "NUMERIC".into(),
             (_, T::Decimal { precision, scale }) => format!("DECIMAL({precision},{scale})"),
 
-            (Self::Sqlite, T::Char(_) | T::Varchar(_) | T::Date | T::Datetime | T::DatetimeTz) => {
-                "TEXT".into()
-            }
+            (
+                Self::Sqlite,
+                T::Char(_)
+                | T::Varchar(_)
+                | T::Date
+                | T::Datetime
+                | T::DatetimeTz
+                | T::Uuid
+                | T::Json,
+            ) => "TEXT".into(),
 
             // MySQL: CHAR is limited to 255 characters; VARCHAR rows to 65,535 bytes
             // (16,383 characters with utf8mb4).
@@ -113,6 +133,14 @@ impl Dialect {
             // MySQL has no offset-aware type: values must be converted to UTC when loading.
             (Self::MySql, T::DatetimeTz) => "DATETIME".into(),
             (Self::SqlServer, T::DatetimeTz) => "DATETIMEOFFSET".into(),
+
+            (Self::Generic | Self::Postgres, T::Uuid) => "UUID".into(),
+            (Self::MySql, T::Uuid) => "CHAR(36)".into(),
+            (Self::SqlServer, T::Uuid) => "UNIQUEIDENTIFIER".into(),
+
+            (Self::Generic | Self::MySql, T::Json) => "JSON".into(),
+            (Self::Postgres, T::Json) => "JSONB".into(),
+            (Self::SqlServer, T::Json) => "NVARCHAR(MAX)".into(),
         }
     }
 }
@@ -143,27 +171,73 @@ impl FromStr for Dialect {
     }
 }
 
-/// Generates a `CREATE TABLE` statement for `schema`.
+/// Generates a `CREATE TABLE` statement for `schema`, without a primary key.
 ///
 /// Identifiers are always quoted and escaped, so any table or column name is safe to use.
 /// Columns without null values are declared `NOT NULL`.
 pub fn generate_sql(table_name: &str, schema: &Schema, dialect: Dialect) -> String {
-    let mut sql = format!("CREATE TABLE {} (\n", dialect.quote_identifier(table_name));
-    let columns: Vec<String> = schema
-        .columns
-        .iter()
-        .map(|col| {
-            format!(
-                "  {} {}{}",
-                dialect.quote_identifier(&col.name),
-                dialect.type_name(col.sql_type),
-                if col.nullable { "" } else { " NOT NULL" }
-            )
-        })
-        .collect();
-    sql.push_str(&columns.join(",\n"));
-    sql.push_str("\n);\n");
-    sql
+    render(table_name, schema, dialect, None, None)
+}
+
+/// Generates a `CREATE TABLE` statement for `schema` with the primary key `pk` asks for.
+///
+/// [`PkStrategy::ExistingColumn`] adds a `PRIMARY KEY` constraint (and makes that column
+/// `NOT NULL`); [`PkStrategy::CreateColumn`] adds an auto-incrementing integer key column first,
+/// in this dialect's syntax.
+///
+/// # Errors
+///
+/// The same as [`generate_sqlmodel`](crate::generate_sqlmodel): the primary key column must
+/// exist and contain no nulls, and a created key must not collide with an existing column.
+pub fn generate_sql_with(
+    table_name: &str,
+    schema: &Schema,
+    dialect: Dialect,
+    pk: &PkStrategy,
+) -> Result<String> {
+    let pk_column = schema.resolve_primary_key(pk)?.map(|c| c.name.as_str());
+    let created = match pk {
+        PkStrategy::CreateColumn(name) => Some(name.as_str()),
+        _ => None,
+    };
+    Ok(render(table_name, schema, dialect, pk_column, created))
+}
+
+fn render(
+    table_name: &str,
+    schema: &Schema,
+    dialect: Dialect,
+    pk_column: Option<&str>,
+    created_pk: Option<&str>,
+) -> String {
+    let mut lines = Vec::new();
+    if let Some(name) = created_pk {
+        lines.push(format!(
+            "  {} {}",
+            dialect.quote_identifier(name),
+            dialect.identity_primary_key()
+        ));
+    }
+    for col in &schema.columns {
+        let not_null = !col.nullable || pk_column == Some(col.name.as_str());
+        lines.push(format!(
+            "  {} {}{}",
+            dialect.quote_identifier(&col.name),
+            dialect.type_name(col.sql_type),
+            if not_null { " NOT NULL" } else { "" }
+        ));
+    }
+    if let Some(name) = pk_column {
+        lines.push(format!(
+            "  PRIMARY KEY ({})",
+            dialect.quote_identifier(name)
+        ));
+    }
+    format!(
+        "CREATE TABLE {} (\n{}\n);\n",
+        dialect.quote_identifier(table_name),
+        lines.join(",\n")
+    )
 }
 
 #[cfg(test)]
@@ -180,6 +254,7 @@ mod tests {
                     sql_type,
                     nullable,
                     null_count: u64::from(nullable),
+                    unique: None,
                 })
                 .collect(),
             row_count: 0,
@@ -197,6 +272,69 @@ mod tests {
             generate_sql("people", &s, Dialect::Generic),
             "CREATE TABLE \"people\" (\n  \"id\" INTEGER NOT NULL,\n  \"name\" VARCHAR(5),\n  \"empty\" VARCHAR(1)\n);\n"
         );
+    }
+
+    #[test]
+    fn existing_primary_key() {
+        // Smart mode marks columns nullable; the key column is still NOT NULL.
+        let mut s = schema(&[
+            ("id", SqlType::Integer, true),
+            ("v", SqlType::Boolean, true),
+        ]);
+        s.columns[0].null_count = 0;
+        let sql = generate_sql_with(
+            "t",
+            &s,
+            Dialect::Postgres,
+            &PkStrategy::ExistingColumn("id".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            sql,
+            "CREATE TABLE \"t\" (\n  \"id\" INTEGER NOT NULL,\n  \"v\" BOOLEAN,\n  PRIMARY KEY (\"id\")\n);\n"
+        );
+    }
+
+    #[test]
+    fn created_primary_key() {
+        let s = schema(&[("v", SqlType::Boolean, false)]);
+        for (dialect, expected) in [
+            (
+                Dialect::Postgres,
+                "\"id\" BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
+            ),
+            (
+                Dialect::MySql,
+                "`id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY",
+            ),
+            (Dialect::Sqlite, "\"id\" INTEGER PRIMARY KEY AUTOINCREMENT"),
+            (Dialect::SqlServer, "[id] BIGINT IDENTITY(1,1) PRIMARY KEY"),
+        ] {
+            let sql = generate_sql_with("t", &s, dialect, &PkStrategy::CreateColumn("id".into()))
+                .unwrap();
+            assert!(
+                sql.contains(&format!("(\n  {expected},\n")),
+                "{dialect}: {sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn primary_key_errors() {
+        let s = schema(&[("id", SqlType::Integer, true)]);
+        let pk = |p| generate_sql_with("t", &s, Dialect::Generic, &p).unwrap_err();
+        assert!(matches!(
+            pk(PkStrategy::ExistingColumn("nope".into())),
+            crate::Error::PrimaryKeyNotFound(_)
+        ));
+        assert!(matches!(
+            pk(PkStrategy::ExistingColumn("id".into())),
+            crate::Error::PrimaryKeyNullable(_)
+        ));
+        assert!(matches!(
+            pk(PkStrategy::CreateColumn("ID".into())),
+            crate::Error::PrimaryKeyCollision(_)
+        ));
     }
 
     #[test]
@@ -241,6 +379,16 @@ mod tests {
             (Dialect::MySql, T::DatetimeTz, "DATETIME"),
             (Dialect::Sqlite, T::DatetimeTz, "TEXT"),
             (Dialect::SqlServer, T::DatetimeTz, "DATETIMEOFFSET"),
+            (Dialect::Generic, T::Uuid, "UUID"),
+            (Dialect::Postgres, T::Uuid, "UUID"),
+            (Dialect::MySql, T::Uuid, "CHAR(36)"),
+            (Dialect::Sqlite, T::Uuid, "TEXT"),
+            (Dialect::SqlServer, T::Uuid, "UNIQUEIDENTIFIER"),
+            (Dialect::Generic, T::Json, "JSON"),
+            (Dialect::Postgres, T::Json, "JSONB"),
+            (Dialect::MySql, T::Json, "JSON"),
+            (Dialect::Sqlite, T::Json, "TEXT"),
+            (Dialect::SqlServer, T::Json, "NVARCHAR(MAX)"),
             (Dialect::MySql, T::Integer, "INT"),
             (Dialect::MySql, T::Char(300), "VARCHAR(300)"),
             (Dialect::MySql, T::Varchar(20_000), "LONGTEXT"),

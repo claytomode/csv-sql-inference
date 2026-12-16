@@ -5,10 +5,11 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use csv_sql_inference::{
-    Dialect, InferenceOptions, Mode, PkStrategy, generate_sql, generate_sqlmodel, infer_schema_with,
+    Dialect, InferenceOptions, Mode, PkStrategy, generate_sql_with, generate_sqlmodel,
+    infer_schema_with,
 };
 
 /// Infer SQL column types from a CSV file and print a CREATE TABLE statement or SQLModel class.
@@ -56,11 +57,12 @@ struct Cli {
     #[arg(long)]
     float: bool,
 
-    /// Existing column to use as the primary key (Python output only).
+    /// Existing column to use as the primary key, or `auto` to pick a column that is unique and
+    /// never empty (preferring names like `id` and `order_id`).
     #[arg(long, group = "pk")]
     pk_column: Option<String>,
 
-    /// Name of a new auto-generated integer primary key (Python output only).
+    /// Name of a new auto-incrementing integer primary key column to add.
     #[arg(long, group = "pk")]
     pk_create: Option<String>,
 
@@ -135,9 +137,6 @@ fn run(cli: Cli) -> Result<()> {
     } else {
         cli.format
     };
-    if format != Format::Python && (cli.pk_column.is_some() || cli.pk_create.is_some()) {
-        bail!("--pk-column and --pk-create can only be used with --format python");
-    }
 
     let is_tsv = cli
         .file
@@ -148,7 +147,17 @@ fn run(cli: Cli) -> Result<()> {
         .with_trim(cli.trim)
         .with_mode(cli.mode.into())
         .with_prefer_float(cli.float)
-        .with_null_values(cli.null_values);
+        .with_null_values(cli.null_values)
+        // Uniqueness is only needed to pick a key (`--pk-column auto`) or to suggest one in the
+        // Python output's TODO comment.
+        .with_track_uniqueness(
+            cli.pk_column
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case("auto"))
+                || (matches!(format, Format::Python)
+                    && cli.pk_column.is_none()
+                    && cli.pk_create.is_none()),
+        );
 
     let (input, source): (Box<dyn Read>, String) = if is_stdin(&cli.file) {
         (Box::new(io::stdin().lock()), "standard input".into())
@@ -171,16 +180,30 @@ fn run(cli: Cli) -> Result<()> {
             .unwrap_or_else(|| "my_table".to_owned()),
     };
 
-    let rendered = match format {
-        Format::Sql => generate_sql(&table_name, &schema, cli.dialect.into()),
-        Format::Python => {
-            let pk = match (cli.pk_column, cli.pk_create) {
-                (Some(col), _) => PkStrategy::ExistingColumn(col),
-                (_, Some(col)) => PkStrategy::CreateColumn(col),
-                _ => PkStrategy::None,
-            };
-            generate_sqlmodel(&table_name, &schema, &pk)?
+    let pk = match (cli.pk_column, cli.pk_create) {
+        // `auto` picks a column, unless a column is literally named "auto".
+        (Some(col), _) if col.eq_ignore_ascii_case("auto") && schema.column(&col).is_none() => {
+            if let Some(suggested) = schema.suggested_primary_key() {
+                eprintln!(
+                    "note: using {:?} as the primary key (unique and never empty)",
+                    suggested.name
+                );
+                PkStrategy::ExistingColumn(suggested.name.clone())
+            } else {
+                eprintln!(
+                    "warning: no column is unique and never empty; generating without a primary key"
+                );
+                PkStrategy::None
+            }
         }
+        (Some(col), _) => PkStrategy::ExistingColumn(col),
+        (_, Some(col)) => PkStrategy::CreateColumn(col),
+        _ => PkStrategy::None,
+    };
+
+    let rendered = match format {
+        Format::Sql => generate_sql_with(&table_name, &schema, cli.dialect.into(), &pk)?,
+        Format::Python => generate_sqlmodel(&table_name, &schema, &pk)?,
     };
 
     if let Some(path) = cli.output {
