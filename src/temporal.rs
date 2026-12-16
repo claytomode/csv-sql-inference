@@ -18,6 +18,31 @@ pub(crate) fn is_datetime(value: &str) -> bool {
     parse_date(&b[..10]).is_some() && parse_time(&b[11..]) == Some(b.len() - 11)
 }
 
+/// Returns `true` for a timestamp as accepted by [`is_datetime`] followed by a UTC offset:
+/// `Z`, `±HH`, `±HHMM` or `±HH:MM`.
+pub(crate) fn is_datetime_tz(value: &str) -> bool {
+    let b = value.as_bytes();
+    if b.len() < 20 || !matches!(b[10], b' ' | b'T') || parse_date(&b[..10]).is_none() {
+        return false;
+    }
+    parse_time(&b[11..]).is_some_and(|n| is_offset(&b[11 + n..]))
+}
+
+fn is_offset(b: &[u8]) -> bool {
+    match b {
+        [b'Z' | b'z'] => true,
+        [b'+' | b'-', rest @ ..] => {
+            let (hh, mm) = match rest {
+                [h1, h2] => ([*h1, *h2], *b"00"),
+                [h1, h2, m1, m2] | [h1, h2, b':', m1, m2] => ([*h1, *h2], [*m1, *m2]),
+                _ => return false,
+            };
+            matches!((digits(&hh), digits(&mm)), (Some(h), Some(m)) if h <= 23 && m <= 59)
+        }
+        _ => false,
+    }
+}
+
 /// Parses `YYYY-MM-DD`, returning `(year, month, day)` if it is a real date.
 fn parse_date(b: &[u8]) -> Option<(u32, u32, u32)> {
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
@@ -92,6 +117,32 @@ mod tests {
             "",
         ] {
             assert!(!is_date(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn datetimes_with_offsets() {
+        for ok in [
+            "2023-01-01T10:00:00Z",
+            "2023-01-01 10:00:00z",
+            "2023-01-01T10:00:00.123+02:00",
+            "2023-01-01T10:00:00-0530",
+            "2023-01-01T10:00:00+09",
+        ] {
+            assert!(is_datetime_tz(ok), "{ok}");
+            assert!(!is_datetime(ok), "{ok}");
+        }
+        for bad in [
+            "2023-01-01T10:00:00",
+            "2023-01-01T10:00:00+24:00",
+            "2023-01-01T10:00:00+02:60",
+            "2023-01-01T10:00:00+2",
+            "2023-01-01T10:00:00+02:0",
+            "2023-01-01T10:00:00 +02:00",
+            "2023-01-01T10:00:00UTC",
+            "2023-01-01T10:00:00Z ",
+        ] {
+            assert!(!is_datetime_tz(bad), "{bad}");
         }
     }
 

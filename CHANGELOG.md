@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
 - CLI options `--format`, `--table-name`, `--delimiter`, `--null`, `--trim`, `--output`, and
   reading from stdin with `-`. `.tsv` files default to tab-delimited.
 - DATETIME accepts the ISO-8601 `T` separator and fractional seconds.
+- Time-zone-aware timestamps (`Z`, `±HH`, `±HHMM`, `±HH:MM` offsets) are inferred as
+  `SqlType::DatetimeTz`: `TIMESTAMPTZ` in PostgreSQL, `DATETIMEOFFSET` in SQL Server, and
+  `AwareDatetime` in SQLModel output.
+- `SqlType` is `#[non_exhaustive]`, so new types can be added without a breaking change.
 - Public `Schema`, `Column`, `InferenceOptions`, `ColumnInferrer` and `Error` types.
 - CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.
 - MIT license.
