@@ -219,12 +219,11 @@ Add `csv-sql-inference` to your dependencies; in Rust code the crate is imported
 `csv_sql_inference`.
 
 ```rust
-use csv_sql_inference::{generate_sql, infer_schema_with, Dialect, InferenceOptions};
+use csv_sql_inference::{generate_sql, infer_schema_with, Dialect, InferenceOptions, Mode};
 
-let options = InferenceOptions {
-    null_values: vec!["NULL".into()],
-    ..InferenceOptions::default()
-};
+let options = InferenceOptions::new()
+    .with_null_value("NULL")
+    .with_mode(Mode::Smart);
 let file = std::fs::File::open("products.csv")?;
 let schema = infer_schema_with(std::io::BufReader::new(file), &options)?;
 for column in &schema.columns {

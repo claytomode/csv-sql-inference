@@ -143,14 +143,12 @@ fn run(cli: Cli) -> Result<()> {
         .file
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"));
-    let options = InferenceOptions {
-        delimiter: cli.delimiter.unwrap_or(if is_tsv { b'\t' } else { b',' }),
-        trim: cli.trim,
-        mode: cli.mode.into(),
-        prefer_float: cli.float,
-        null_values: cli.null_values,
-        ..InferenceOptions::default()
-    };
+    let options = InferenceOptions::new()
+        .with_delimiter(cli.delimiter.unwrap_or(if is_tsv { b'\t' } else { b',' }))
+        .with_trim(cli.trim)
+        .with_mode(cli.mode.into())
+        .with_prefer_float(cli.float)
+        .with_null_values(cli.null_values);
 
     let (input, source): (Box<dyn Read>, String) = if is_stdin(&cli.file) {
         (Box::new(io::stdin().lock()), "standard input".into())

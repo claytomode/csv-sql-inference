@@ -13,7 +13,20 @@ use crate::inference::{ColumnInferrer, InferredType, Mode, SqlType};
 const BATCH_SIZE: usize = 16 * 1024;
 
 /// Options controlling how CSV input is read and interpreted.
+///
+/// Build one with the `with_*` methods, starting from [`InferenceOptions::new`]:
+///
+/// ```
+/// use csv_sql_inference::{InferenceOptions, Mode};
+///
+/// let options = InferenceOptions::new()
+///     .with_delimiter(b';')
+///     .with_null_value("NULL")
+///     .with_mode(Mode::Smart);
+/// assert_eq!(options.delimiter, b';');
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InferenceOptions {
     /// Field delimiter. Defaults to `,`.
     pub delimiter: u8,
@@ -42,8 +55,70 @@ impl Default for InferenceOptions {
     }
 }
 
+impl InferenceOptions {
+    /// Default options: comma-delimited, `"` quotes, no trimming, only empty fields are null,
+    /// [`Mode::Strict`], and `DECIMAL` for fractional numbers.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the field delimiter.
+    #[must_use]
+    pub fn with_delimiter(mut self, delimiter: u8) -> Self {
+        self.delimiter = delimiter;
+        self
+    }
+
+    /// Sets the quote character.
+    #[must_use]
+    pub fn with_quote(mut self, quote: u8) -> Self {
+        self.quote = quote;
+        self
+    }
+
+    /// Sets whether fields are trimmed before inference.
+    #[must_use]
+    pub fn with_trim(mut self, trim: bool) -> Self {
+        self.trim = trim;
+        self
+    }
+
+    /// Sets the inference mode.
+    #[must_use]
+    pub fn with_mode(mut self, mode: Mode) -> Self {
+        self.mode = mode;
+        self
+    }
+
+    /// Sets whether fractional numbers are inferred as `FLOAT` instead of `DECIMAL(p,s)`.
+    #[must_use]
+    pub fn with_prefer_float(mut self, prefer_float: bool) -> Self {
+        self.prefer_float = prefer_float;
+        self
+    }
+
+    /// Adds a value that represents `NULL`, in addition to the empty string.
+    #[must_use]
+    pub fn with_null_value(mut self, value: impl Into<String>) -> Self {
+        self.null_values.push(value.into());
+        self
+    }
+
+    /// Adds several values that represent `NULL`.
+    #[must_use]
+    pub fn with_null_values<I, S>(mut self, values: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.null_values.extend(values.into_iter().map(Into::into));
+        self
+    }
+}
+
 /// A single column of an inferred schema.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct Column {
     /// Column name. Header names are trimmed, blank names become `column_<n>` and
     /// duplicates (compared case-insensitively) get a numeric suffix, so names are unique
@@ -59,6 +134,7 @@ pub struct Column {
 
 /// The inferred schema of a CSV file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Schema {
     /// Columns in header order.
     pub columns: Vec<Column>,
