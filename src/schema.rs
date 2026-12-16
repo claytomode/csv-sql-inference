@@ -21,6 +21,8 @@ pub struct InferenceOptions {
     pub quote: u8,
     /// Strip leading and trailing whitespace from every field before inference.
     pub trim: bool,
+    /// Infer `FLOAT` instead of exact `DECIMAL(p,s)` for non-integer numbers.
+    pub prefer_float: bool,
     /// Values that represent SQL `NULL` in addition to the empty string. Compared exactly.
     pub null_values: Vec<String>,
 }
@@ -31,6 +33,7 @@ impl Default for InferenceOptions {
             delimiter: b',',
             quote: b'"',
             trim: false,
+            prefer_float: false,
             null_values: Vec::new(),
         }
     }
@@ -151,7 +154,13 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
         .into_iter()
         .zip(&inferrers)
         .map(|(name, inferrer)| {
-            let InferredType { sql_type, nullable } = inferrer.finish();
+            let InferredType {
+                mut sql_type,
+                nullable,
+            } = inferrer.finish();
+            if options.prefer_float && matches!(sql_type, SqlType::Decimal { .. }) {
+                sql_type = SqlType::Float;
+            }
             Column {
                 name,
                 sql_type,
@@ -211,6 +220,26 @@ mod tests {
     #[test]
     fn empty_values_are_null() {
         let schema = infer("name,age,score\nAlice,,100\nBob,24,\nCharlie,30,90.5");
+        assert_eq!(
+            schema.types(),
+            [
+                SqlType::Varchar(7),
+                SqlType::Integer,
+                SqlType::Decimal {
+                    precision: 4,
+                    scale: 1
+                }
+            ]
+        );
+        let options = InferenceOptions {
+            prefer_float: true,
+            ..InferenceOptions::default()
+        };
+        let schema = infer_schema_with(
+            &b"name,age,score\nAlice,,100\nBob,24,\nCharlie,30,90.5"[..],
+            &options,
+        )
+        .unwrap();
         assert_eq!(
             schema.types(),
             [SqlType::Varchar(7), SqlType::Integer, SqlType::Float]

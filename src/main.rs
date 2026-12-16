@@ -47,6 +47,10 @@ struct Cli {
     #[arg(long)]
     trim: bool,
 
+    /// Infer FLOAT instead of exact DECIMAL(p,s) for non-integer numbers.
+    #[arg(long)]
+    float: bool,
+
     /// Existing column to use as the primary key (Python output only).
     #[arg(long, group = "pk")]
     pk_column: Option<String>,
@@ -120,6 +124,7 @@ fn run(cli: Cli) -> Result<()> {
     let options = InferenceOptions {
         delimiter: cli.delimiter.unwrap_or(if is_tsv { b'\t' } else { b',' }),
         trim: cli.trim,
+        prefer_float: cli.float,
         null_values: cli.null_values,
         ..InferenceOptions::default()
     };

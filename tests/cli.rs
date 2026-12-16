@@ -33,7 +33,7 @@ fn generates_sql_from_file() {
            \"id\" INTEGER NOT NULL,\n  \
            \"product_name\" VARCHAR(6) NOT NULL,\n  \
            \"quantity\" BIGINT,\n  \
-           \"price\" FLOAT NOT NULL,\n  \
+           \"price\" DECIMAL(3,2) NOT NULL,\n  \
            \"entry_date\" VARCHAR(12) NOT NULL,\n  \
            \"last_updated\" DATETIME NOT NULL\n);\n",
     );
@@ -48,9 +48,7 @@ fn reads_stdin_with_dialect_and_table_name() {
         .success()
         .stdout(predicate::str::contains("CREATE TABLE \"events\""))
         .stdout(predicate::str::contains("\"at\" TIMESTAMP NOT NULL"))
-        .stdout(predicate::str::contains(
-            "\"score\" DOUBLE PRECISION NOT NULL",
-        ));
+        .stdout(predicate::str::contains("\"score\" NUMERIC(2,1) NOT NULL"));
 }
 
 #[test]
@@ -62,6 +60,18 @@ fn tsv_extension_uses_tab_delimiter() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"b\" CHAR(12) NOT NULL"));
+}
+
+#[test]
+fn float_flag_disables_decimal() {
+    cmd()
+        .args(["-", "--float", "--dialect", "postgres"])
+        .write_stdin("price\n19.99\n5\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"price\" DOUBLE PRECISION NOT NULL",
+        ));
 }
 
 #[test]
@@ -187,7 +197,7 @@ fn sample_data_snapshot() {
                \"TransactionID\" INTEGER NOT NULL,\n  \
                \"ProductName\" VARCHAR(9) NOT NULL,\n  \
                \"Quantity\" BIGINT,\n  \
-               \"UnitPrice\" FLOAT NOT NULL,\n  \
+               \"UnitPrice\" DECIMAL(6,2) NOT NULL,\n  \
                \"OrderDate\" VARCHAR(12) NOT NULL,\n  \
                \"ShipTimestamp\" DATETIME,\n  \
                \"Notes\" VARCHAR(16),\n  \

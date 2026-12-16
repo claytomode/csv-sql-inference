@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
 - Time-zone-aware timestamps (`Z`, `±HH`, `±HHMM`, `±HH:MM` offsets) are inferred as
   `SqlType::DatetimeTz`: `TIMESTAMPTZ` in PostgreSQL, `DATETIMEOFFSET` in SQL Server, and
   `AwareDatetime` in SQLModel output.
+- Exact `DECIMAL(p,s)` inference for numbers in plain decimal notation, with the smallest
+  precision and scale that hold every value (`NUMERIC(p,s)` in PostgreSQL, `Decimal` with
+  `max_digits`/`decimal_places` in SQLModel). Scientific notation and values over 38 digits stay
+  `FLOAT`. `--float` (`InferenceOptions::prefer_float`) restores `FLOAT` for all of them.
 - `SqlType` is `#[non_exhaustive]`, so new types can be added without a breaking change.
 - Public `Schema`, `Column`, `InferenceOptions`, `ColumnInferrer` and `Error` types.
 - CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.
