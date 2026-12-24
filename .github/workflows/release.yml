@@ -167,7 +167,7 @@ jobs:
           - { os: windows-latest, target: x64, smoke: true }
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - uses: PyO3/maturin-action@v1
