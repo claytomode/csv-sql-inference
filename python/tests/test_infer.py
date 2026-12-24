@@ -200,3 +200,4 @@ def test_generated_sqlmodel_runs(monkeypatch: pytest.MonkeyPatch) -> None:
         session.add(module.Fruit(id=1, name="apple", price=Decimal("1.50")))
         session.commit()
         assert session.get(module.Fruit, 1).name == "apple"
+    engine.dispose()

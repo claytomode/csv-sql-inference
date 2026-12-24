@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import os
 import uuid
-from collections.abc import Iterator
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -38,34 +35,6 @@ def csv_file(tmp_path: Path) -> Path:
     path = tmp_path / "data.csv"
     path.write_text(ALL_TYPES, encoding="utf-8")
     return path
-
-
-# Set CSI_TEST_DATABASE_URL (for example postgresql+psycopg://postgres@localhost/postgres) to
-# also run these tests against a real server. CI does this with PostgreSQL.
-DATABASES = ["sqlite://"]
-if url := os.environ.get("CSI_TEST_DATABASE_URL"):
-    DATABASES.append(url)
-
-
-@pytest.fixture(params=DATABASES, ids=lambda url: url.split(":")[0])
-def engine(request: pytest.FixtureRequest) -> Iterator[sa.Engine]:
-    engine = sa.create_engine(request.param)
-    if engine.dialect.name == "sqlite":
-        # Python's sqlite3 driver commits before DDL on its own; this is SQLAlchemy's
-        # documented recipe for real transactions, which servers such as PostgreSQL have.
-        def _connect(dbapi_connection: Any, _record: Any) -> None:
-            dbapi_connection.isolation_level = None
-
-        def _begin(conn: sa.Connection) -> None:
-            conn.exec_driver_sql("BEGIN")
-
-        sa.event.listen(engine, "connect", _connect)
-        sa.event.listen(engine, "begin", _begin)
-    yield engine
-    leftovers = sa.MetaData()
-    leftovers.reflect(engine)
-    leftovers.drop_all(engine)
-    engine.dispose()
 
 
 def test_every_kind_maps_and_converts(csv_file: Path, engine: sa.Engine) -> None:
@@ -104,11 +73,12 @@ def test_every_kind_maps_and_converts(csv_file: Path, engine: sa.Engine) -> None
     assert second["payload"] == [1]
     assert first["maybe"] is None
     assert second["maybe"] == "x"
-    if engine.dialect.name == "postgresql":  # SQLite drops the offset
-        assert first["stamp_tz"] == datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
-        assert second["stamp_tz"] == datetime(
-            2024, 1, 2, 3, 4, 5, tzinfo=timezone(-timedelta(hours=5, minutes=30))
-        )
+    # The same instant everywhere; MySQL and SQLite store it as UTC.
+    assert first["stamp_tz"] == datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+    assert second["stamp_tz"] == datetime(
+        2024, 1, 2, 3, 4, 5, tzinfo=timezone(-timedelta(hours=5, minutes=30))
+    )
+    assert second["stamp_tz"].tzinfo is not None
 
 
 def test_types(csv_file: Path) -> None:
@@ -122,8 +92,13 @@ def test_types(csv_file: Path) -> None:
     assert isinstance(name_type, sa.String)
     assert name_type.length == 5
     stamp_type = types["stamp_tz"]
-    assert isinstance(stamp_type, sa.DateTime)
-    assert stamp_type.timezone
+    assert isinstance(stamp_type, sa.types.TypeDecorator)
+    assert isinstance(stamp_type.impl, sa.DateTime)
+    assert stamp_type.impl.timezone
+    naive_type = types["stamp"]
+    assert isinstance(naive_type, sa.types.TypeDecorator)
+    assert isinstance(naive_type.impl, sa.DateTime)
+    assert not naive_type.impl.timezone
     assert isinstance(types["key"], sa.Uuid)
     assert isinstance(types["payload"], sa.JSON)
 

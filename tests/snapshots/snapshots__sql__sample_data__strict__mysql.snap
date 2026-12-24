@@ -8,7 +8,7 @@ CREATE TABLE `sample_data` (
   `Quantity` BIGINT,
   `UnitPrice` DECIMAL(6,2) NOT NULL,
   `OrderDate` VARCHAR(12) NOT NULL,
-  `ShipTimestamp` DATETIME,
+  `ShipTimestamp` DATETIME(6),
   `Notes` VARCHAR(16),
   `IsPriority` BOOLEAN
 );

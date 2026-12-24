@@ -226,13 +226,18 @@ CREATE TABLE "products" (
 | `DATE`       | `DATE`       | `DATE`             | `DATE`                  | `TEXT`    | `DATE`                       |
 | `UUID`       | `UUID`       | `UUID`             | `CHAR(36)`              | `TEXT`    | `UNIQUEIDENTIFIER`           |
 | `JSON`       | `JSON`       | `JSONB`            | `JSON`                  | `TEXT`    | `NVARCHAR(MAX)`              |
-| `DATETIME`   | `DATETIME`   | `TIMESTAMP`        | `DATETIME`              | `TEXT`    | `DATETIME2`                  |
-| `TIMESTAMP WITH TIME ZONE` | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMPTZ` | `DATETIME`³ | `TEXT` | `DATETIMEOFFSET` |
+| `DATETIME`   | `DATETIME`   | `TIMESTAMP`        | `DATETIME(6)`           | `TEXT`    | `DATETIME2`                  |
+| `TIMESTAMP WITH TIME ZONE` | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMPTZ` | `DATETIME(6)`³ | `TEXT` | `DATETIMEOFFSET` |
 | `BOOLEAN`    | `BOOLEAN`    | `BOOLEAN`          | `BOOLEAN`               | `INTEGER` | `BIT`                        |
 
 ¹ `CHAR` over 255 characters becomes `VARCHAR`. Strings over 16,383 characters become `LONGTEXT`.
 ² Strings over 4,000 characters become `NVARCHAR(MAX)`.
-³ MySQL has no offset-aware type; convert values to UTC when loading them.
+³ MySQL has no offset-aware type; convert values to UTC when loading them (the `sqlalchemy`
+extra does this for you).
+
+The generated `CREATE TABLE` for each dialect is tested in CI against real PostgreSQL, MySQL,
+SQL Server and SQLite servers: every fixture row is loaded and read back unchanged, including
+fractional seconds and time zones.
 
 Every value must use the same style: a column mixing timestamps with and without an offset falls
 back to `VARCHAR`. In SQLModel output, timestamps are typed `NaiveDatetime` or `AwareDatetime` from
@@ -292,10 +297,14 @@ table = load_csv(engine, "products.csv", "products", primary_key="id", mode="sma
 
 - Values are converted to proper Python objects (`int`, `Decimal`, `date`, time-zone-aware
   `datetime`, `uuid.UUID`, parsed JSON, ...) with the same rules the inference used.
+- Timestamps keep microseconds on every database. Offset-aware timestamps keep their instant:
+  PostgreSQL and SQL Server store the offset, while MySQL and SQLite store UTC and read it back
+  as a UTC-aware `datetime`.
 - `if_exists` is `"fail"` (the default), `"append"` or `"replace"`. `primary_key` and
   `create_primary_key` work as in `to_sql`, and the inference options match `infer_schema`.
-- Works with any database SQLAlchemy supports. It is tested on SQLite and PostgreSQL. On
-  databases with transactional DDL, such as PostgreSQL, a failed load leaves no table behind.
+- Works with any database SQLAlchemy supports. It is tested on SQLite, PostgreSQL, MySQL and
+  SQL Server. A failed load leaves no new table behind, including on MySQL, where
+  `CREATE TABLE` commits immediately.
 - `to_table(schema, name, metadata)` builds the `sqlalchemy.Table` without creating it, and
   `sqlalchemy_type(column)` gives the type for one column.
 
@@ -353,10 +362,24 @@ The Python bindings live in `python/` and build with [maturin](https://www.matur
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install --group dev        # maturin, pytest, mypy, ruff, sqlalchemy, sqlmodel, psycopg
+pip install --group dev        # maturin, pytest, mypy, ruff, sqlalchemy, sqlmodel, drivers
 maturin develop                # build the extension into the virtualenv
-pytest                         # Python tests (SQLite)
-CSI_TEST_DATABASE_URL=postgresql+psycopg://user@localhost/test pytest   # also PostgreSQL
+pytest                         # Python tests (SQLite); warnings fail the run
+pytest --cov                   # with a coverage report
+```
+
+To also test against real servers, list their URLs (space-separated) in
+`CSI_TEST_DATABASE_URLS`. With Docker:
+
+```bash
+docker run -d --name csi-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17
+docker run -d --name csi-mysql -e MYSQL_ROOT_PASSWORD=mysql -e MYSQL_DATABASE=test -p 3306:3306 mysql:8.4
+docker run -d --name csi-mssql -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=Csi-test-Passw0rd -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+export CSI_TEST_DATABASE_URLS="postgresql+psycopg://postgres:postgres@localhost/postgres mysql+pymysql://root:mysql@127.0.0.1/test mssql+pymssql://sa:Csi-test-Passw0rd@127.0.0.1/master"
+pytest
+```
+
+```bash
 mypy python/csv_sql_inference python/tests
 python -m mypy.stubtest csv_sql_inference --allowlist python/stubtest-allowlist.txt
 ```
@@ -401,9 +424,11 @@ toolchain changes surface even without commits:
 | Job | What it checks |
 | --- | --- |
 | Format, Clippy, Docs | `rustfmt`, pedantic Clippy on both crates, and rustdoc, all with warnings as errors |
-| Test | Unit, CLI and doc tests on Linux and Windows (plus macOS on `main`) |
+| Test | Unit, CLI, property, snapshot and doc tests on Linux and Windows (plus macOS on `main`) |
 | Python | Ruff, mypy `--strict`, stub verification, pytest and doctests on Python 3.10 to 3.14 (plus Windows), against the built wheel |
-| Python with PostgreSQL | The SQLAlchemy tests against a real PostgreSQL server |
+| Databases | The generated DDL and the SQLAlchemy extra against real PostgreSQL, MySQL and SQL Server servers (plus SQLite), loading every fixture row and reading it back |
+| Coverage | Line coverage of the Rust crate (`cargo llvm-cov`) and branch coverage of the Python package (`pytest-cov`), with minimums, summarized on the run page |
+| Fuzz | Each `cargo-fuzz` target for a minute (15 minutes weekly); crashing inputs are uploaded |
 | MSRV, Minimal dependency versions | Builds on Rust 1.85, including with every dependency at the lowest version `Cargo.toml` allows |
 | Dependencies | `cargo deny`: RustSec advisories, yanked crates, licenses and package sources ([`deny.toml`](https://github.com/claytomode/csv-sql-inference/blob/main/deny.toml)) |
 | Workflow lint | `actionlint`, and `zizmor` for workflow security (unpinned actions, leaked credentials, injection) |
