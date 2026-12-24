@@ -148,6 +148,8 @@ strictest to most general:
 | `DATETIME`    | `YYYY-MM-DD HH:MM:SS[.fff]`, with a space or `T` separator                |
 | `TIMESTAMP WITH TIME ZONE` | a `DATETIME` followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`     |
 | `DATE`        | `YYYY-MM-DD`                                                              |
+| `UUID`        | `8-4-4-4-12` hexadecimal UUIDs (case-insensitive)                          |
+| `JSON`        | valid JSON objects or arrays                                               |
 | `CHAR(n)`     | strings that all have exactly `n` characters                              |
 | `VARCHAR(n)`  | anything else; `n` is the longest value                                   |
 
@@ -201,6 +203,8 @@ CREATE TABLE "products" (
 | `CHAR(n)`    | `CHAR(n)`    | `CHAR(n)`          | `CHAR(n)`¹              | `TEXT`    | `NCHAR(n)`²                  |
 | `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR(n)`       | `VARCHAR(n)`¹           | `TEXT`    | `NVARCHAR(n)`²               |
 | `DATE`       | `DATE`       | `DATE`             | `DATE`                  | `TEXT`    | `DATE`                       |
+| `UUID`       | `UUID`       | `UUID`             | `CHAR(36)`              | `TEXT`    | `UNIQUEIDENTIFIER`           |
+| `JSON`       | `JSON`       | `JSONB`            | `JSON`                  | `TEXT`    | `NVARCHAR(MAX)`              |
 | `DATETIME`   | `DATETIME`   | `TIMESTAMP`        | `DATETIME`              | `TEXT`    | `DATETIME2`                  |
 | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMPTZ` | `DATETIME`³ | `TEXT` | `DATETIMEOFFSET` |
 | `BOOLEAN`    | `BOOLEAN`    | `BOOLEAN`          | `BOOLEAN`               | `INTEGER` | `BIT`                        |

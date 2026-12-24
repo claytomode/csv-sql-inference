@@ -123,6 +123,8 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
             SqlType::Decimal { precision, scale } => {
                 args.push(format!("max_digits={precision}, decimal_places={scale}"));
             }
+            // SQLModel can't infer a column type from `dict | list`, so name it explicitly.
+            SqlType::Json => args.push("sa_type=JSON".to_owned()),
             _ => {}
         }
         fields.push(field_line(&ident, &col.name, &annotation, &args));
@@ -152,32 +154,45 @@ pub fn generate_sqlmodel(table_name: &str, schema: &Schema, pk: &PkStrategy) -> 
 
 /// The `import` lines for the standard-library and Pydantic types `schema` uses.
 fn imports(schema: &Schema) -> String {
-    let mut out = String::new();
     let needs = |t: SqlType| schema.columns.iter().any(|c| c.sql_type == t);
     let needs_decimal = schema
         .columns
         .iter()
         .any(|c| matches!(c.sql_type, SqlType::Decimal { .. }));
+
+    // Standard library, then third-party packages, as isort/ruff order them.
+    let mut stdlib = Vec::new();
     if needs(SqlType::Date) {
-        out.push_str("from datetime import date\n");
+        stdlib.push("from datetime import date");
     }
     if needs_decimal {
-        out.push_str("from decimal import Decimal\n");
+        stdlib.push("from decimal import Decimal");
     }
-    if needs(SqlType::Date) || needs_decimal {
+    if needs(SqlType::Uuid) {
+        stdlib.push("from uuid import UUID");
+    }
+
+    let mut third_party = Vec::new();
+    // SQLModel requires timestamps to declare whether they carry a time zone.
+    match (needs(SqlType::DatetimeTz), needs(SqlType::Datetime)) {
+        (true, true) => third_party.push("from pydantic import AwareDatetime, NaiveDatetime"),
+        (true, false) => third_party.push("from pydantic import AwareDatetime"),
+        (false, true) => third_party.push("from pydantic import NaiveDatetime"),
+        (false, false) => {}
+    }
+    if needs(SqlType::Json) {
+        third_party.push("from sqlalchemy import JSON");
+    }
+
+    let mut out = String::new();
+    for line in &stdlib {
+        writeln!(out, "{line}").unwrap();
+    }
+    if !stdlib.is_empty() {
         out.push('\n');
     }
-    // SQLModel requires timestamps to declare whether they carry a time zone.
-    let pydantic: Vec<&str> = [
-        ("AwareDatetime", SqlType::DatetimeTz),
-        ("NaiveDatetime", SqlType::Datetime),
-    ]
-    .into_iter()
-    .filter(|&(_, t)| needs(t))
-    .map(|(name, _)| name)
-    .collect();
-    if !pydantic.is_empty() {
-        writeln!(out, "from pydantic import {}", pydantic.join(", ")).unwrap();
+    for line in &third_party {
+        writeln!(out, "{line}").unwrap();
     }
     out
 }
@@ -192,6 +207,8 @@ fn python_type(sql_type: SqlType) -> &'static str {
         SqlType::Datetime => "NaiveDatetime",
         SqlType::DatetimeTz => "AwareDatetime",
         SqlType::Boolean => "bool",
+        SqlType::Uuid => "UUID",
+        SqlType::Json => "dict | list",
     }
 }
 
@@ -421,6 +438,26 @@ class SimpleUsers(SQLModel, table=True):
         let s = schema(&[("ts", SqlType::Datetime, true)]);
         let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
         assert!(out.starts_with("from pydantic import NaiveDatetime\nfrom sqlmodel"));
+    }
+
+    #[test]
+    fn uuid_and_json_fields() {
+        let s = schema(&[
+            ("id", SqlType::Uuid, false),
+            ("payload", SqlType::Json, true),
+            ("ts", SqlType::Datetime, false),
+        ]);
+        let out = generate_sqlmodel("t", &s, &PkStrategy::ExistingColumn("id".into())).unwrap();
+        assert!(
+            out.starts_with(
+                "from uuid import UUID\n\nfrom pydantic import NaiveDatetime\nfrom sqlalchemy import JSON\nfrom sqlmodel import Field, SQLModel\n"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("    id: UUID = Field(primary_key=True)\n"));
+        assert!(
+            out.contains("    payload: dict | list | None = Field(default=None, sa_type=JSON)\n")
+        );
     }
 
     #[test]

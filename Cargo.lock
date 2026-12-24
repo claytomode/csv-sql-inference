@@ -290,6 +290,8 @@ dependencies = [
  "csv",
  "predicates",
  "rayon",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
