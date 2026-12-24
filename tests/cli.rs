@@ -190,15 +190,41 @@ fn unknown_pk_column_fails() {
 }
 
 #[test]
-fn pk_options_require_python_format() {
+fn sql_primary_key_options() {
     cmd()
         .args(["-", "--pk-column", "a"])
         .write_stdin("a\n1\n")
         .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "only be used with --format python",
+        .success()
+        .stdout(predicate::str::contains("  PRIMARY KEY (\"a\")\n"));
+    cmd()
+        .args(["-", "--pk-create", "row_id", "--dialect", "sqlite"])
+        .write_stdin("a\n1\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"row_id\" INTEGER PRIMARY KEY AUTOINCREMENT",
         ));
+}
+
+#[test]
+fn auto_primary_key() {
+    cmd()
+        .args(["-", "--pk-column", "auto"])
+        .write_stdin("name,OrderID\nx,1\ny,2\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("PRIMARY KEY (\"OrderID\")"))
+        .stderr(predicate::str::contains(
+            "using \"OrderID\" as the primary key",
+        ));
+    cmd()
+        .args(["-", "--pk-column", "auto", "--format", "python"])
+        .write_stdin("v\n1\n1\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("# TODO"))
+        .stderr(predicate::str::contains("no column is unique"));
 }
 
 #[test]
