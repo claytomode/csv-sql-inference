@@ -311,6 +311,7 @@ mod tests {
                 })
                 .collect(),
             row_count: 0,
+            sampled: false,
         }
     }
 

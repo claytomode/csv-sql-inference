@@ -57,6 +57,10 @@ struct Cli {
     #[arg(long)]
     float: bool,
 
+    /// Read only the first N data rows. Faster on huge files; later rows may not fit.
+    #[arg(long, value_name = "N")]
+    max_rows: Option<u64>,
+
     /// Existing column to use as the primary key, or `auto` to pick a column that is unique and
     /// never empty (preferring names like `id` and `order_id`).
     #[arg(long, group = "pk")]
@@ -148,6 +152,7 @@ fn run(cli: Cli) -> Result<()> {
         .with_mode(cli.mode.into())
         .with_prefer_float(cli.float)
         .with_null_values(cli.null_values)
+        .with_max_rows(cli.max_rows)
         // Uniqueness is only needed to pick a key (`--pk-column auto`) or to suggest one in the
         // Python output's TODO comment.
         .with_track_uniqueness(
@@ -168,6 +173,12 @@ fn run(cli: Cli) -> Result<()> {
     };
     let schema = infer_schema_with(BufReader::with_capacity(1 << 16, input), &options)
         .with_context(|| format!("failed to infer schema from {source}"))?;
+    if schema.sampled {
+        eprintln!(
+            "note: inferred from the first {} rows only; later rows may not fit (try --mode smart)",
+            schema.row_count
+        );
+    }
 
     let table_name = match cli.table_name {
         Some(name) => name,
@@ -184,8 +195,13 @@ fn run(cli: Cli) -> Result<()> {
         // `auto` picks a column, unless a column is literally named "auto".
         (Some(col), _) if col.eq_ignore_ascii_case("auto") && schema.column(&col).is_none() => {
             if let Some(suggested) = schema.suggested_primary_key() {
+                let scope = if schema.sampled {
+                    " in the rows read"
+                } else {
+                    ""
+                };
                 eprintln!(
-                    "note: using {:?} as the primary key (unique and never empty)",
+                    "note: using {:?} as the primary key (unique and never empty{scope})",
                     suggested.name
                 );
                 PkStrategy::ExistingColumn(suggested.name.clone())

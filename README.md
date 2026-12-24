@@ -51,6 +51,7 @@ Options:
       --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
       --trim                     Trim whitespace around fields before inference
       --float                    Infer FLOAT instead of exact DECIMAL(p,s) for fractional numbers
+      --max-rows <N>             Read only the first N data rows (faster; later rows may not fit)
       --pk-column <COLUMN>       Use an existing column as the primary key (`auto` picks one)
       --pk-create <NAME>         Add an auto-generated integer primary key
   -o, --output <PATH>            Write to a file instead of stdout
