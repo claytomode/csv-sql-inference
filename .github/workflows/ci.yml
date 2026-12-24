@@ -271,8 +271,12 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-fuzz
+      # The prebuilt cargo-fuzz is a musl binary and would default to its own target, which the
+      # address sanitizer can't use.
       - name: Fuzz
-        run: cargo +nightly fuzz run "$TARGET" -- -max_total_time="$FUZZ_SECONDS" -max_len=4096
+        run: >-
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$TARGET" --
+          -max_total_time="$FUZZ_SECONDS" -max_len=4096
       - name: Upload the crashing input
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
