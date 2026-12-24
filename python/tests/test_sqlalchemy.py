@@ -36,7 +36,7 @@ ALL_TYPES = (
 @pytest.fixture
 def csv_file(tmp_path: Path) -> Path:
     path = tmp_path / "data.csv"
-    path.write_text(ALL_TYPES)
+    path.write_text(ALL_TYPES, encoding="utf-8")
     return path
 
 
@@ -184,7 +184,7 @@ def test_if_exists(csv_file: Path, engine: sa.Engine) -> None:
 
 def test_failed_load_rolls_back(tmp_path: Path, engine: sa.Engine) -> None:
     path = tmp_path / "dupes.csv"
-    path.write_text("id\n1\n1\n")
+    path.write_text("id\n1\n1\n", encoding="utf-8")
     with pytest.raises(sa.exc.IntegrityError):
         load_csv(engine, path, "dupes", primary_key="id")
     assert not sa.inspect(engine).has_table("dupes")
@@ -193,7 +193,7 @@ def test_failed_load_rolls_back(tmp_path: Path, engine: sa.Engine) -> None:
 def test_batches_and_options(tmp_path: Path, engine: sa.Engine) -> None:
     path = tmp_path / "data.tsv"
     lines = ["n\tlabel"] + [f"{i}\t NA " if i % 2 else f"{i}\tv{i}" for i in range(25)]
-    path.write_text("\n".join(lines) + "\n\n")
+    path.write_text("\n".join(lines) + "\n\n", encoding="utf-8")
     table = load_csv(engine, path, "t", batch_size=7, delimiter="\t", trim=True, null_values=["NA"])
     with engine.connect() as conn:
         labels = conn.scalars(sa.select(table.c.label).order_by(table.c.n)).all()
@@ -215,7 +215,7 @@ def test_smart_mode_widens(csv_file: Path, engine: sa.Engine) -> None:
 
 def test_header_names_are_normalized(tmp_path: Path, engine: sa.Engine) -> None:
     path = tmp_path / "data.csv"
-    path.write_text("\ufeff a ,,a\n1,2,3\n")
+    path.write_text("\ufeff a ,,a\n1,2,3\n", encoding="utf-8")
     table = load_csv(engine, path, "t")
     assert [c.name for c in table.c] == [c.name for c in infer_schema(path)]
 
