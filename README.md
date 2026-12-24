@@ -2,17 +2,26 @@
 
 [![CI](https://github.com/claytomode/csv-sql-inference/actions/workflows/ci.yml/badge.svg)](https://github.com/claytomode/csv-sql-inference/actions/workflows/ci.yml)
 
-A fast command-line tool, Rust library and Python package that infers the strictest SQL type for every column of a
-CSV file and generates a `CREATE TABLE` statement for your database, or a Python
-[SQLModel](https://sqlmodel.tiangolo.com/) class.
+Turn a CSV file into a [SQLModel](https://sqlmodel.tiangolo.com/) class or a `CREATE TABLE`
+statement for PostgreSQL, MySQL, SQLite or SQL Server, with the strictest SQL type for every
+column. Available as a command-line tool, a Python package and a Rust library.
 
+```python
+from csv_sql_inference import infer_schema
+
+schema = infer_schema("products.csv")
+print(schema.to_sqlmodel("products", primary_key="id"))  # a ready-to-use SQLModel class
+print(schema.to_sql("products", "postgres"))             # or CREATE TABLE DDL
+```
+
+- **CSV to SQLModel:** generates a typed SQLModel table class, ready for FastAPI, with field
+  names that are valid Python and map back to the original column names.
 - **Streaming:** input is read in bounded batches, so memory stays flat however large the file is.
   Each batch is processed in parallel on all cores.
 - **Strict types:** each column gets the narrowest type that fits every value, and nullability is
   inferred too.
 - **Several dialects:** generic SQL, PostgreSQL, MySQL/MariaDB, SQLite and SQL Server.
-- **Safe output:** identifiers are always quoted and escaped. Python field names are always valid
-  identifiers and map back to the original column names.
+- **Safe output:** identifiers are always quoted and escaped.
 
 ## Installation
 
@@ -26,6 +35,15 @@ along with SHA-256 checksums.
 pip install csv-sql-inference
 ```
 
+Or with [uv](https://docs.astral.sh/uv/):
+
+```bash
+uv add csv-sql-inference          # in a uv project
+uv pip install csv-sql-inference  # into the current virtual environment
+```
+
+Add the `sqlalchemy` extra (`csv-sql-inference[sqlalchemy]`) to
+[load CSV files straight into a database](#loading-into-a-database-with-sqlalchemy).
 See [Python usage](#python-usage). The package is the library only; install the command-line tool
 with one of the options below.
 
@@ -153,6 +171,26 @@ class Products(SQLModel, table=True):
     entry_date: str = Field(max_length=12)
     last_updated: NaiveDatetime
 ```
+
+## Compared with other tools
+
+Several tools can turn a CSV file into a table. csv-sql-inference is built for when you want the
+schema itself, exact and portable, as DDL or a SQLModel class, before loading anything.
+
+| | csv-sql-inference | pandas `to_sql` | csvkit `csvsql` | DuckDB `read_csv` | sqlite-utils |
+| --- | --- | --- | --- | --- | --- |
+| Output | DDL for 5 dialects, SQLModel class | Table via SQLAlchemy | DDL via SQLAlchemy | DuckDB table | SQLite table |
+| Money like `19.99` | `NUMERIC(9,2)` | `REAL` | `DECIMAL` (no precision) | `DOUBLE` | `REAL` |
+| ZIP codes like `02134` | `CHAR(5)` | `INTEGER` (drops zeros) | `DECIMAL` (drops zeros) | `VARCHAR` | `INTEGER` (drops zeros) |
+| Integer size | `INTEGER` or `BIGINT`, as needed | `INTEGER` | `DECIMAL` | `BIGINT` | `INTEGER` |
+| `2024-01-15T10:30:00+02:00` | `TIMESTAMPTZ` | text | `TIMESTAMP` (offset lost) | `TIMESTAMPTZ` | text |
+| UUIDs | `UUID` | text | text | `VARCHAR` | text |
+| `NOT NULL` inferred | yes | no | yes | no | no |
+| Types decided from | every row, streamed | every row, all in memory | every row, all in memory | a sample of rows | every row |
+
+Behaviour observed with pandas 3.1, csvkit 2.2, DuckDB 2.0 and sqlite-utils 4.4, each with default
+options and PostgreSQL types where the tool supports them (pandas without a database connection and
+sqlite-utils produce SQLite types).
 
 ## Type inference rules
 
