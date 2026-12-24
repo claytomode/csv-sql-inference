@@ -1,0 +1,22 @@
+---
+source: tests/snapshots.rs
+expression: "generate_sqlmodel(fixture, &schema, &pk).unwrap()"
+---
+from decimal import Decimal
+
+from pydantic import NaiveDatetime
+from sqlmodel import Field, SQLModel
+
+
+class SampleData(SQLModel, table=True):
+    __tablename__ = "sample_data"
+
+    row_id: int = Field(primary_key=True)
+    transaction_id: int | None = Field(default=None, sa_column_kwargs={"name": "TransactionID"})
+    product_name: str | None = Field(default=None, max_length=16, sa_column_kwargs={"name": "ProductName"})
+    quantity: int | None = Field(default=None, sa_column_kwargs={"name": "Quantity"})
+    unit_price: Decimal | None = Field(default=None, max_digits=18, decimal_places=2, sa_column_kwargs={"name": "UnitPrice"})
+    order_date: str | None = Field(default=None, max_length=32, sa_column_kwargs={"name": "OrderDate"})
+    ship_timestamp: NaiveDatetime | None = Field(default=None, sa_column_kwargs={"name": "ShipTimestamp"})
+    notes: str | None = Field(default=None, max_length=32, sa_column_kwargs={"name": "Notes"})
+    is_priority: bool | None = Field(default=None, sa_column_kwargs={"name": "IsPriority"})

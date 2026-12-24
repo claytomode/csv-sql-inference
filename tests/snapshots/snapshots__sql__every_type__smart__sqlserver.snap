@@ -1,0 +1,23 @@
+---
+source: tests/snapshots.rs
+expression: "generate_sql(fixture, &schema, dialect)"
+---
+CREATE TABLE [every_type] (
+  [id] INT,
+  [small_int] INT,
+  [big_int] BIGINT,
+  [price] DECIMAL(18,2),
+  [ratio] FLOAT,
+  [code] NVARCHAR(16),
+  [label] NVARCHAR(32),
+  [is_active] BIT,
+  [flag01] INT,
+  [born] DATE,
+  [updated_at] DATETIME2,
+  [seen_at] DATETIMEOFFSET,
+  [uuid] UNIQUEIDENTIFIER,
+  [payload] NVARCHAR(MAX),
+  [class] NVARCHAR(16),
+  [2024 total] INT,
+  [EmptyCol] NVARCHAR(256)
+);

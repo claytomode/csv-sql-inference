@@ -1,0 +1,14 @@
+---
+source: tests/snapshots.rs
+expression: "generate_sql(fixture, &schema, dialect)"
+---
+CREATE TABLE "sample_data" (
+  "TransactionID" INTEGER NOT NULL,
+  "ProductName" VARCHAR(9) NOT NULL,
+  "Quantity" BIGINT,
+  "UnitPrice" DECIMAL(6,2) NOT NULL,
+  "OrderDate" VARCHAR(12) NOT NULL,
+  "ShipTimestamp" DATETIME,
+  "Notes" VARCHAR(16),
+  "IsPriority" BOOLEAN
+);

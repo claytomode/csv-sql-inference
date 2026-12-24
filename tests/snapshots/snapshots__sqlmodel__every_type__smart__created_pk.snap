@@ -1,0 +1,34 @@
+---
+source: tests/snapshots.rs
+expression: "generate_sqlmodel(fixture, &schema, &pk).unwrap()"
+---
+from datetime import date
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import AwareDatetime, NaiveDatetime
+from sqlalchemy import JSON
+from sqlmodel import Field, SQLModel
+
+
+class EveryType(SQLModel, table=True):
+    __tablename__ = "every_type"
+
+    row_id: int = Field(primary_key=True)
+    id: int | None = Field(default=None)
+    small_int: int | None = Field(default=None)
+    big_int: int | None = Field(default=None)
+    price: Decimal | None = Field(default=None, max_digits=18, decimal_places=2)
+    ratio: float | None = Field(default=None)
+    code: str | None = Field(default=None, max_length=16)
+    label: str | None = Field(default=None, max_length=32)
+    is_active: bool | None = Field(default=None)
+    flag01: int | None = Field(default=None)
+    born: date | None = Field(default=None)
+    updated_at: NaiveDatetime | None = Field(default=None)
+    seen_at: AwareDatetime | None = Field(default=None)
+    uuid: UUID | None = Field(default=None)
+    payload: dict | list | None = Field(default=None, sa_type=JSON)
+    class_: str | None = Field(default=None, max_length=16, sa_column_kwargs={"name": "class"})
+    col_2024_total: int | None = Field(default=None, sa_column_kwargs={"name": "2024 total"})
+    empty_col: str | None = Field(default=None, max_length=256, sa_column_kwargs={"name": "EmptyCol"})

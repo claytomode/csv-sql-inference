@@ -303,7 +303,8 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
 
     let width = headers.len();
     let mut inferrers = vec![ColumnInferrer::new(); width];
-    let mut batch: Vec<StringRecord> = vec![StringRecord::new(); BATCH_SIZE];
+    // Grown on demand and reused between batches, so small inputs stay cheap.
+    let mut batch: Vec<StringRecord> = Vec::new();
     let mut row_count = 0u64;
     let initial = if options.track_uniqueness {
         Uniqueness::new()
@@ -316,12 +317,18 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
     loop {
         let remaining = options.max_rows.map_or(u64::MAX, |max| max - row_count);
         if remaining == 0 {
-            sampled = rdr.read_record(&mut batch[0])?;
+            sampled = rdr.read_record(&mut StringRecord::new())?;
             break;
         }
         let limit = usize::try_from(remaining).map_or(BATCH_SIZE, |r| r.min(BATCH_SIZE));
         let mut filled = 0;
-        while filled < limit && rdr.read_record(&mut batch[filled])? {
+        while filled < limit {
+            if filled == batch.len() {
+                batch.push(StringRecord::new());
+            }
+            if !rdr.read_record(&mut batch[filled])? {
+                break;
+            }
             filled += 1;
         }
         if filled == 0 {
