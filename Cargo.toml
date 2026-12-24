@@ -1,15 +1,15 @@
 [package]
 name = "csv-sql-inference"
-version = "0.2.0"
-edition = "2024"
-rust-version = "1.85"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Infer strict SQL column types from CSV files and generate CREATE TABLE DDL or SQLModel classes"
 repository = "https://github.com/claytomode/csv-sql-inference"
 readme = "README.md"
 keywords = ["csv", "sql", "schema", "ddl", "sqlmodel"]
 categories = ["command-line-utilities", "database", "parsing"]
-exclude = ["/.github", "/sample_data.csv"]
+exclude = ["/.github", "/sample_data.csv", "/python", "/pyproject.toml"]
 
 [dependencies]
 anyhow = "1.0.98"
@@ -39,6 +39,19 @@ unreachable_pub = "warn"
 pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
+
+[workspace]
+# The Python bindings build only with maturin (see python/README.md); plain `cargo` commands at
+# the root work on the core crate alone.
+members = [".", "python"]
+default-members = ["."]
+
+[workspace.package]
+# Shared so the crates.io and PyPI releases always carry the same version.
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
 
 [profile.release]
 lto = "thin"

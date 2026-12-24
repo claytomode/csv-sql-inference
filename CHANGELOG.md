@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Python package `csv-sql-inference` on PyPI, built from the same Rust engine with PyO3:
+  `infer_schema()` accepts a path, `bytes` or a binary file object, and `Schema.to_sql()` /
+  `Schema.to_sqlmodel()` generate code. Ships type stubs; wheels for Linux (glibc and musl),
+  macOS and Windows, Python 3.10+.
 - UUID columns (`SqlType::Uuid`): `UUID` in PostgreSQL, `UNIQUEIDENTIFIER` in SQL Server,
   `CHAR(36)` in MySQL, `uuid.UUID` in SQLModel.
 - JSON columns (`SqlType::Json`) for values that are JSON objects or arrays: `JSONB` in
