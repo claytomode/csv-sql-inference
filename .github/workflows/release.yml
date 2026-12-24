@@ -3,6 +3,20 @@ name: Release
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  # Dry runs: build every binary, wheel and the sdist without publishing anything, so a broken
+  # release build shows up on the PR that causes it rather than after tagging.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Cargo.toml
+      - Cargo.lock
+      - pyproject.toml
+      - python/Cargo.toml
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
@@ -13,7 +27,7 @@ env:
 
 jobs:
   verify:
-    name: Verify tag matches Cargo.toml
+    name: Verify version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -23,7 +37,7 @@ jobs:
         shell: bash
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "csv-sql-inference") | .version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "v$version" != "$GITHUB_REF_NAME" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
@@ -82,6 +96,7 @@ jobs:
   release:
     name: GitHub Release
     needs: [verify, build]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -108,6 +123,7 @@ jobs:
   publish:
     name: Publish to crates.io
     needs: [verify, build]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
@@ -190,6 +206,7 @@ jobs:
   publish-pypi:
     name: Publish to PyPI
     needs: [verify, wheels, sdist]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
