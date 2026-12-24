@@ -4,14 +4,24 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Wait a week before proposing a new release, so a compromised or broken publish is
+    # usually caught (and yanked) before it reaches this repository.
+    cooldown:
+      default-days: 7
     groups:
       cargo:
         patterns: ["*"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
     ignore:
-      # Its tags are Rust versions: the MSRV job pins @1.85 on purpose, so never bump it.
-      # The other jobs use @stable, which has no version to bump.
+      # Its tags are Rust versions, not releases: the workflows pin a commit of its master
+      # branch and pass the toolchain as an input, so there is nothing for Dependabot to bump.
       - dependency-name: dtolnay/rust-toolchain
