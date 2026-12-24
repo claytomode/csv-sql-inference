@@ -327,6 +327,7 @@ cargo test                                   # unit, CLI and doc tests
 cargo clippy --all-targets -- -D warnings    # lints (pedantic)
 cargo fmt --check
 cargo bench                                  # throughput benchmark
+cargo deny check                             # advisories, licenses, sources (cargo install cargo-deny)
 ```
 
 The Python bindings live in `python/` and build with [maturin](https://www.maturin.rs/):
@@ -373,9 +374,29 @@ PyPI also uses [trusted publishing](https://docs.pypi.org/trusted-publishers/). 
    project, so no manual upload is needed.
 2. In the GitHub repository settings, create an environment named `pypi`.
 
-CI runs formatting, Clippy, tests on Linux/macOS/Windows, an MSRV check, docs, a dependency
-security audit, and the Python checks (Ruff, mypy, stub verification and pytest on Python 3.10 and
-3.14) on every push and pull request.
+### Continuous integration
+
+Every push and pull request runs, and a weekly scheduled run repeats so new advisories and
+toolchain changes surface even without commits:
+
+| Job | What it checks |
+| --- | --- |
+| Format, Clippy, Docs | `rustfmt`, pedantic Clippy on both crates, and rustdoc, all with warnings as errors |
+| Test | Unit, CLI and doc tests on Linux and Windows (plus macOS on `main`) |
+| Python | Ruff, mypy `--strict`, stub verification, pytest and doctests on Python 3.10 to 3.14 (plus Windows), against the built wheel |
+| Python with PostgreSQL | The SQLAlchemy tests against a real PostgreSQL server |
+| MSRV, Minimal dependency versions | Builds on Rust 1.85, including with every dependency at the lowest version `Cargo.toml` allows |
+| Dependencies | `cargo deny`: RustSec advisories, yanked crates, licenses and package sources ([`deny.toml`](https://github.com/claytomode/csv-sql-inference/blob/main/deny.toml)) |
+| Workflow lint | `actionlint`, and `zizmor` for workflow security (unpinned actions, leaked credentials, injection) |
+| CI passed | Succeeds only when every job above did: the one check to require in branch protection |
+
+Workflows pin every action to a commit SHA, use read-only tokens unless a job needs more, and
+set timeouts. The release workflow also runs as a build-only dry run on pull requests that touch
+packaging, and attaches signed build provenance to release archives
+(`gh attestation verify <file> --repo claytomode/csv-sql-inference`).
+
+To block merges on CI, add a branch protection rule (or ruleset) for `main` that requires the
+**CI passed** status check.
 
 ## License
 

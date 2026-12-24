@@ -1,0 +1,38 @@
+# cargo-deny: https://embarkstudios.github.io/cargo-deny/
+# Run locally with `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+# Every RustSec advisory, including unmaintained and unsound crates, fails the check unless it
+# is listed here with a reason.
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# Permissive licenses compatible with distributing this MIT-licensed crate and its binaries.
+# Add to this list deliberately when a new dependency needs it.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+# Two major versions of one crate (such as syn 2 and 3 during an ecosystem move) only warn.
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies inside this workspace are fine.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
