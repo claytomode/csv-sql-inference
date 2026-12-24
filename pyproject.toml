@@ -23,6 +23,9 @@ classifiers = [
 ]
 dynamic = ["version"]
 
+[project.optional-dependencies]
+sqlalchemy = ["sqlalchemy>=2.0"]
+
 [project.urls]
 Repository = "https://github.com/claytomode/csv-sql-inference"
 Changelog = "https://github.com/claytomode/csv-sql-inference/blob/main/CHANGELOG.md"
@@ -32,8 +35,10 @@ Issues = "https://github.com/claytomode/csv-sql-inference/issues"
 dev = [
     "maturin>=1.9,<2",
     "mypy>=1.18",
+    "psycopg[binary]>=3.2",
     "pytest>=8.4",
     "ruff>=0.14",
+    "sqlalchemy>=2.0",
     "sqlmodel>=0.0.27",
 ]
 
