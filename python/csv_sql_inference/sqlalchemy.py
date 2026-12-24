@@ -34,6 +34,8 @@ except ImportError as _err:  # pragma: no cover - exercised only without the ext
         'pip install "csv-sql-inference[sqlalchemy]"'
     ) from _err
 
+from sqlalchemy.dialects import mssql, mysql
+
 from ._core import Column, CsvSqlInferenceError, PrimaryKeyError, Schema, infer_schema
 
 __all__ = ["load_csv", "sqlalchemy_type", "to_table"]
@@ -65,14 +67,69 @@ def sqlalchemy_type(column: Column) -> sa.types.TypeEngine[Any]:
         case "boolean":
             return sa.Boolean()
         case "datetime":
-            return sa.DateTime()
+            return _Timestamp(timezone=False)
         case "datetime_tz":
-            return sa.DateTime(timezone=True)
+            return _Timestamp(timezone=True)
         case "uuid":
             return sa.Uuid()
         case "json":
             return sa.JSON()
     raise CsvSqlInferenceError(f"unsupported column kind {column.kind!r}")  # pragma: no cover
+
+
+class _Timestamp(sa.types.TypeDecorator[datetime]):
+    """A timestamp that keeps microseconds and, when offset-aware, the instant on every database.
+
+    - Plain ``DATETIME`` drops fractional seconds on MySQL and keeps only milliseconds on SQL
+      Server, so those get ``DATETIME(6)`` and ``DATETIME2``/``DATETIMEOFFSET``.
+    - PostgreSQL and SQL Server store offsets. On databases without an offset-aware type (MySQL,
+      SQLite) aware values are stored converted to UTC and read back as aware ``datetime`` values in
+      UTC, instead of keeping the wall-clock time and silently dropping the offset.
+    - The ``pymssql`` driver rounds ``datetime`` parameters to milliseconds, so values are sent
+      to it as ISO 8601 text, which SQL Server parses at full precision.
+    """
+
+    impl = sa.DateTime
+    cache_ok = True
+
+    def __init__(self, *, timezone: bool) -> None:
+        super().__init__(timezone=timezone)
+        self.timezone = timezone
+
+    def load_dialect_impl(self, dialect: sa.Dialect) -> sa.types.TypeEngine[Any]:
+        if dialect.name in ("mysql", "mariadb"):
+            return dialect.type_descriptor(mysql.DATETIME(fsp=6))
+        if dialect.name == "mssql":
+            mssql_type = mssql.DATETIMEOFFSET if self.timezone else mssql.DATETIME2
+            return dialect.type_descriptor(mssql_type())
+        return dialect.type_descriptor(sa.DateTime(timezone=self.timezone))
+
+    def process_bind_param(self, value: datetime | None, dialect: sa.Dialect) -> Any:
+        if value is None:
+            return None
+        if value.tzinfo is not None and not _stores_offsets(dialect):
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        if dialect.driver == "pymssql":
+            return value.isoformat(sep=" ")
+        return value
+
+    def process_result_value(
+        self, value: datetime | str | None, dialect: sa.Dialect
+    ) -> datetime | None:
+        if isinstance(value, str):  # some drivers return DATETIMEOFFSET as text
+            value = datetime.fromisoformat(value)
+        if (
+            self.timezone
+            and value is not None
+            and value.tzinfo is None
+            and not _stores_offsets(dialect)
+        ):
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
+
+def _stores_offsets(dialect: sa.Dialect) -> bool:
+    return dialect.name in ("postgresql", "mssql", "oracle")
 
 
 def to_table(
@@ -134,8 +191,10 @@ def load_csv(
 ) -> sa.Table:
     """Infers a schema from a CSV file, creates the table and inserts every row.
 
-    Everything runs in one transaction, so on databases with transactional DDL, such as
-    PostgreSQL, a failed load leaves no table behind. ``if_exists`` says what to do when the
+    Everything runs in one transaction, and a failed load leaves no new table behind (on
+    databases without transactional DDL, such as MySQL, the table is dropped again). With
+    ``if_exists="replace"`` on such databases, the old table is already gone by then.
+    ``if_exists`` says what to do when the
     table is already there: ``"fail"`` raises ``ValueError``, ``"append"`` inserts into the
     existing table, and ``"replace"`` drops and recreates it. The inference options match
     ``infer_schema``; ``mode="smart"`` leaves room for rows added later.
@@ -165,26 +224,36 @@ def load_csv(
         create_primary_key=create_primary_key,
     )
 
-    with engine.begin() as conn:
-        if sa.inspect(conn).has_table(table_name):
-            if if_exists == "fail":
-                raise ValueError(f"table {table_name!r} already exists")
-            if if_exists == "replace":
-                sa.Table(table_name, sa.MetaData(), autoload_with=conn).drop(conn)
-                table.create(conn)
+    created = False
+    try:
+        with engine.begin() as conn:
+            if sa.inspect(conn).has_table(table_name):
+                if if_exists == "fail":
+                    raise ValueError(f"table {table_name!r} already exists")
+                if if_exists == "replace":
+                    sa.Table(table_name, sa.MetaData(), autoload_with=conn).drop(conn)
+                    table.create(conn)
+                else:
+                    existing = sa.Table(table_name, sa.MetaData(), autoload_with=conn)
+                    missing = [c.name for c in table.c if c.name not in existing.c]
+                    if missing:
+                        raise ValueError(
+                            f"cannot append to {table_name!r}: it has no column(s) {missing}"
+                        )
             else:
-                existing = sa.Table(table_name, sa.MetaData(), autoload_with=conn)
-                missing = [c.name for c in table.c if c.name not in existing.c]
-                if missing:
-                    raise ValueError(
-                        f"cannot append to {table_name!r}: it has no column(s) {missing}"
-                    )
-        else:
-            table.create(conn)
+                table.create(conn)
+                created = True
 
-        rows = _read_rows(source, schema, encoding, delimiter, quote, trim, nulls)
-        while batch := [row for _, row in zip(range(batch_size), rows, strict=False)]:
-            conn.execute(table.insert(), batch)
+            rows = _read_rows(source, schema, encoding, delimiter, quote, trim, nulls)
+            while batch := [row for _, row in zip(range(batch_size), rows, strict=False)]:
+                conn.execute(table.insert(), batch)
+    except BaseException:
+        # Databases such as MySQL commit CREATE TABLE immediately, so the rollback above
+        # does not remove a table this call created.
+        if created:
+            with engine.begin() as conn:
+                table.drop(conn, checkfirst=True)
+        raise
     return table
 
 

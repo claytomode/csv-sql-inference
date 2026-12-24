@@ -126,12 +126,14 @@ impl Dialect {
             (_, T::Boolean) => "BOOLEAN".into(),
             (Self::Postgres, T::Datetime) => "TIMESTAMP".into(),
             (Self::SqlServer, T::Datetime) => "DATETIME2".into(),
+            // Plain DATETIME drops fractional seconds in MySQL.
+            (Self::MySql, T::Datetime) => "DATETIME(6)".into(),
             (_, T::Datetime) => "DATETIME".into(),
 
             (Self::Generic, T::DatetimeTz) => "TIMESTAMP WITH TIME ZONE".into(),
             (Self::Postgres, T::DatetimeTz) => "TIMESTAMPTZ".into(),
             // MySQL has no offset-aware type: values must be converted to UTC when loading.
-            (Self::MySql, T::DatetimeTz) => "DATETIME".into(),
+            (Self::MySql, T::DatetimeTz) => "DATETIME(6)".into(),
             (Self::SqlServer, T::DatetimeTz) => "DATETIMEOFFSET".into(),
 
             (Self::Generic | Self::Postgres, T::Uuid) => "UUID".into(),
@@ -377,7 +379,7 @@ mod tests {
             (Dialect::Postgres, T::Datetime, "TIMESTAMP"),
             (Dialect::Generic, T::DatetimeTz, "TIMESTAMP WITH TIME ZONE"),
             (Dialect::Postgres, T::DatetimeTz, "TIMESTAMPTZ"),
-            (Dialect::MySql, T::DatetimeTz, "DATETIME"),
+            (Dialect::MySql, T::DatetimeTz, "DATETIME(6)"),
             (Dialect::Sqlite, T::DatetimeTz, "TEXT"),
             (Dialect::SqlServer, T::DatetimeTz, "DATETIMEOFFSET"),
             (Dialect::Generic, T::Uuid, "UUID"),
