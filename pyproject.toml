@@ -10,15 +10,36 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "Clayton Schmidter" }]
-keywords = ["csv", "sql", "schema", "ddl", "sqlmodel", "type-inference"]
+keywords = [
+    "csv",
+    "sql",
+    "sqlmodel",
+    "csv-to-sql",
+    "csv-to-sqlmodel",
+    "create-table",
+    "ddl",
+    "schema",
+    "schema-inference",
+    "type-inference",
+    "fastapi",
+    "sqlalchemy",
+    "postgresql",
+    "mysql",
+    "sqlite",
+    "sql-server",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
+    "Framework :: FastAPI",
+    "Framework :: Pydantic :: 2",
     "Programming Language :: Rust",
+    "Programming Language :: SQL",
     "Topic :: Database",
+    "Topic :: Software Development :: Code Generators",
     "Typing :: Typed",
 ]
 dynamic = ["version"]
