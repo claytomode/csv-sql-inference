@@ -349,4 +349,4 @@ security audit, and the Python checks (Ruff, mypy, stub verification and pytest 
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/claytomode/csv-sql-inference/blob/main/LICENSE)
