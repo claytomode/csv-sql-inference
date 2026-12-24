@@ -241,8 +241,9 @@ Pydantic, as SQLModel requires.
 ## Python usage
 
 The Python package wraps the same Rust engine, so it is just as fast and gives the same results.
-It has no Python dependencies, and the code generators need nothing else installed: SQLModel
-output is plain text until you run it.
+It has no required Python dependencies, and the code generators need nothing else installed:
+SQLModel output is plain text until you run it. The optional `sqlalchemy` extra adds loading
+CSV files straight into a database.
 
 ```python
 from csv_sql_inference import infer_schema
@@ -269,6 +270,34 @@ print(schema.to_sqlmodel("products", create_primary_key="row_id"))
 - Errors raise `CsvSqlInferenceError` (malformed or empty CSV), its subclass `PrimaryKeyError`,
   `OSError` subclasses such as `FileNotFoundError`, or `ValueError` for invalid options.
 - Fully typed: the package ships type stubs and a `py.typed` marker.
+- `Column` also has `kind` (`"integer"`, `"decimal"`, `"varchar"`, ...), `length`,
+  `precision` and `scale`, for building types in other libraries.
+
+### Loading into a database with SQLAlchemy
+
+With the `sqlalchemy` extra, one call infers the schema, creates the table and inserts every
+row, in a single transaction:
+
+```bash
+pip install "csv-sql-inference[sqlalchemy]"
+```
+
+```python
+from sqlalchemy import create_engine
+from csv_sql_inference.sqlalchemy import load_csv
+
+engine = create_engine("postgresql+psycopg://user:password@localhost/shop")
+table = load_csv(engine, "products.csv", "products", primary_key="id", mode="smart")
+```
+
+- Values are converted to proper Python objects (`int`, `Decimal`, `date`, time-zone-aware
+  `datetime`, `uuid.UUID`, parsed JSON, ...) with the same rules the inference used.
+- `if_exists` is `"fail"` (the default), `"append"` or `"replace"`. `primary_key` and
+  `create_primary_key` work as in `to_sql`, and the inference options match `infer_schema`.
+- Works with any database SQLAlchemy supports. It is tested on SQLite and PostgreSQL. On
+  databases with transactional DDL, such as PostgreSQL, a failed load leaves no table behind.
+- `to_table(schema, name, metadata)` builds the `sqlalchemy.Table` without creating it, and
+  `sqlalchemy_type(column)` gives the type for one column.
 
 ## Rust library usage
 
@@ -304,9 +333,10 @@ The Python bindings live in `python/` and build with [maturin](https://www.matur
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install --group dev        # maturin, pytest, mypy, ruff, sqlmodel
+pip install --group dev        # maturin, pytest, mypy, ruff, sqlalchemy, sqlmodel, psycopg
 maturin develop                # build the extension into the virtualenv
-pytest                         # Python tests
+pytest                         # Python tests (SQLite)
+CSI_TEST_DATABASE_URL=postgresql+psycopg://user@localhost/test pytest   # also PostgreSQL
 mypy python/csv_sql_inference python/tests
 python -m mypy.stubtest csv_sql_inference --allowlist python/stubtest-allowlist.txt
 ```

@@ -8,7 +8,7 @@ use std::io::{self, BufReader, Read};
 use std::path::PathBuf;
 
 use csv_sql_inference::{
-    self as core, Dialect, Error, InferenceOptions, Mode, PkStrategy, generate_sql_with,
+    self as core, Dialect, Error, InferenceOptions, Mode, PkStrategy, SqlType, generate_sql_with,
     generate_sqlmodel, infer_schema_with,
 };
 use pyo3::create_exception;
@@ -60,6 +60,55 @@ impl Column {
     #[getter]
     fn sql_type(&self) -> String {
         self.inner.sql_type.to_string()
+    }
+
+    /// The type's kind: `"integer"`, `"bigint"`, `"float"`, `"decimal"`, `"char"`, `"varchar"`,
+    /// `"date"`, `"boolean"`, `"datetime"`, `"datetime_tz"`, `"uuid"` or `"json"`.
+    #[getter]
+    fn kind(&self) -> &'static str {
+        match self.inner.sql_type {
+            SqlType::Integer => "integer",
+            SqlType::BigInt => "bigint",
+            SqlType::Float => "float",
+            SqlType::Decimal { .. } => "decimal",
+            SqlType::Char(_) => "char",
+            SqlType::Varchar(_) => "varchar",
+            SqlType::Date => "date",
+            SqlType::Boolean => "boolean",
+            SqlType::Datetime => "datetime",
+            SqlType::DatetimeTz => "datetime_tz",
+            SqlType::Uuid => "uuid",
+            SqlType::Json => "json",
+            // `SqlType` is non-exhaustive; a new kind needs a name here before release.
+            _ => "unknown",
+        }
+    }
+
+    /// Maximum length in characters for `"char"` and `"varchar"`, otherwise `None`.
+    #[getter]
+    fn length(&self) -> Option<usize> {
+        match self.inner.sql_type {
+            SqlType::Char(n) | SqlType::Varchar(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Total significant digits for `"decimal"`, otherwise `None`.
+    #[getter]
+    fn precision(&self) -> Option<u8> {
+        match self.inner.sql_type {
+            SqlType::Decimal { precision, .. } => Some(precision),
+            _ => None,
+        }
+    }
+
+    /// Digits after the decimal point for `"decimal"`, otherwise `None`.
+    #[getter]
+    fn scale(&self) -> Option<u8> {
+        match self.inner.sql_type {
+            SqlType::Decimal { scale, .. } => Some(scale),
+            _ => None,
+        }
     }
 
     /// Whether the column needs to accept `NULL`.

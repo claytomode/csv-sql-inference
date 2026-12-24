@@ -7,6 +7,20 @@ DIALECTS: list[str]
 
 _Dialect: TypeAlias = Literal["generic", "postgres", "mysql", "sqlite", "sqlserver"]
 _Mode: TypeAlias = Literal["strict", "smart"]
+_Kind: TypeAlias = Literal[
+    "integer",
+    "bigint",
+    "float",
+    "decimal",
+    "char",
+    "varchar",
+    "date",
+    "boolean",
+    "datetime",
+    "datetime_tz",
+    "uuid",
+    "json",
+]
 
 class _BinaryReader(Protocol):
     def read(self, size: int, /) -> bytes: ...
@@ -20,6 +34,14 @@ class Column:
     def name(self) -> str: ...
     @property
     def sql_type(self) -> str: ...
+    @property
+    def kind(self) -> _Kind: ...
+    @property
+    def length(self) -> int | None: ...
+    @property
+    def precision(self) -> int | None: ...
+    @property
+    def scale(self) -> int | None: ...
     @property
     def nullable(self) -> bool: ...
     @property

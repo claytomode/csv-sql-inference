@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `sqlalchemy` extra for the Python package: `csv_sql_inference.sqlalchemy.load_csv()` infers
+  the schema, creates the table and inserts every row in one transaction, converting values to
+  `int`, `Decimal`, `date`, `datetime`, `uuid.UUID` and parsed JSON. Also `to_table()` and
+  `sqlalchemy_type()`. Tested on SQLite and PostgreSQL.
+- `Column.kind`, `length`, `precision` and `scale` in the Python package.
+
 ## [0.2.0] - 2026-12-24
 
 First release on crates.io and PyPI.
