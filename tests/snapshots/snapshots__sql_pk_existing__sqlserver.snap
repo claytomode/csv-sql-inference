@@ -1,0 +1,24 @@
+---
+source: tests/snapshots.rs
+expression: "generate_sql_with(\"every_type\", &schema, dialect,\n&PkStrategy::ExistingColumn(\"id\".into())).unwrap()"
+---
+CREATE TABLE [every_type] (
+  [id] INT NOT NULL,
+  [small_int] INT,
+  [big_int] BIGINT NOT NULL,
+  [price] DECIMAL(5,2) NOT NULL,
+  [ratio] FLOAT NOT NULL,
+  [code] NCHAR(2) NOT NULL,
+  [label] NVARCHAR(13) NOT NULL,
+  [is_active] BIT NOT NULL,
+  [flag01] BIT NOT NULL,
+  [born] DATE,
+  [updated_at] DATETIME2 NOT NULL,
+  [seen_at] DATETIMEOFFSET NOT NULL,
+  [uuid] UNIQUEIDENTIFIER NOT NULL,
+  [payload] NVARCHAR(MAX) NOT NULL,
+  [class] NCHAR(1) NOT NULL,
+  [2024 total] INT,
+  [EmptyCol] NVARCHAR(1),
+  PRIMARY KEY ([id])
+);

@@ -13,6 +13,21 @@ All notable changes to this project are documented here. The format follows
   `sqlalchemy_type()`. Tested on SQLite and PostgreSQL.
 - `Column.kind`, `length`, `precision` and `scale` in the Python package.
 
+### Fixed
+- Generated SQLModel class and field names now follow Python's identifier rules exactly
+  (Unicode `XID_Start`/`XID_Continue`). Names starting with a combining mark, or containing a
+  letter whose case change is newer than Python's Unicode tables, used to produce code that
+  Python rejected.
+- Merging partial results is now exactly equivalent to a single pass when a column contains
+  scientific notation (internal state only; inferred types were already correct).
+
+### Changed
+- Small files are faster: row buffers are allocated as rows arrive instead of 16,384 up front.
+
+### Testing
+- Property-based tests, snapshot tests of all generated output, and two fuzz targets that run
+  in CI.
+
 ## [0.2.0] - 2026-12-24
 
 First release on crates.io and PyPI.

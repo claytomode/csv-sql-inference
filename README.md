@@ -323,12 +323,31 @@ println!("{}", generate_sql("products", &schema, Dialect::Postgres));
 ## Development
 
 ```bash
-cargo test                                   # unit, CLI and doc tests
+cargo test                                   # unit, CLI, property, snapshot and doc tests
 cargo clippy --all-targets -- -D warnings    # lints (pedantic)
 cargo fmt --check
 cargo bench                                  # throughput benchmark
 cargo deny check                             # advisories, licenses, sources (cargo install cargo-deny)
 ```
+
+The test suite has three layers beyond ordinary unit tests:
+
+- **Property tests** (`tests/properties.rs`, [proptest](https://docs.rs/proptest)) generate
+  random columns and check invariants: the inferred type can store every value it came from,
+  the result does not depend on row order or on how rows are split between threads, and odd
+  headers always become valid Python identifiers. `PROPTEST_CASES=20000 cargo test` searches
+  harder; the weekly CI run does that.
+- **Snapshot tests** (`tests/snapshots.rs`, [insta](https://insta.rs)) pin the generated SQL
+  for every dialect and mode, and the generated SQLModel classes, in `tests/snapshots/`. An
+  intended output change fails the test until you accept it with `cargo insta review` (or
+  `INSTA_UPDATE=always cargo test`), so the diff shows up in review.
+- **Fuzzing** (`fuzz/`, [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html), needs
+  nightly) feeds arbitrary bytes through parsing, inference and every generator:
+  ```bash
+  cargo install cargo-fuzz
+  cargo +nightly fuzz run infer_csv      # or column_merge
+  ```
+  CI fuzzes each target for a minute on every change and for 15 minutes weekly.
 
 The Python bindings live in `python/` and build with [maturin](https://www.maturin.rs/):
 

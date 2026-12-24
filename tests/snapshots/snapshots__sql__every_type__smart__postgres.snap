@@ -1,0 +1,23 @@
+---
+source: tests/snapshots.rs
+expression: "generate_sql(fixture, &schema, dialect)"
+---
+CREATE TABLE "every_type" (
+  "id" INTEGER,
+  "small_int" INTEGER,
+  "big_int" BIGINT,
+  "price" NUMERIC(18,2),
+  "ratio" DOUBLE PRECISION,
+  "code" VARCHAR(16),
+  "label" VARCHAR(32),
+  "is_active" BOOLEAN,
+  "flag01" INTEGER,
+  "born" DATE,
+  "updated_at" TIMESTAMP,
+  "seen_at" TIMESTAMPTZ,
+  "uuid" UUID,
+  "payload" JSONB,
+  "class" VARCHAR(16),
+  "2024 total" INTEGER,
+  "EmptyCol" VARCHAR(256)
+);

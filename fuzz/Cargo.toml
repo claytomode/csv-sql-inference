@@ -1,0 +1,29 @@
+[package]
+name = "csv-sql-inference-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+csv-sql-inference = { path = ".." }
+libfuzzer-sys = "0.4.13"
+
+# Kept out of the main workspace: fuzzing needs a nightly toolchain and its own lockfile.
+[workspace]
+
+[[bin]]
+name = "infer_csv"
+path = "fuzz_targets/infer_csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "column_merge"
+path = "fuzz_targets/column_merge.rs"
+test = false
+doc = false
+bench = false

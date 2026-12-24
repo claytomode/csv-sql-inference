@@ -12,6 +12,16 @@ updates:
       cargo:
         patterns: ["*"]
 
+  - package-ecosystem: cargo
+    directory: /fuzz
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      fuzz:
+        patterns: ["*"]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
