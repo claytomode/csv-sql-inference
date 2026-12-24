@@ -38,6 +38,8 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked --all-targets --all-features
+      - name: Clippy (Python bindings)
+        run: cargo clippy --locked -p csv-sql-inference-python --all-targets
 
   test:
     name: Test (${{ matrix.os }})
@@ -54,6 +56,41 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --all-targets
       - run: cargo test --locked --doc
+
+  python:
+    name: Python ${{ matrix.python }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.10" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: windows-latest, python: "3.14" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install development tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --group dev
+      - name: Build and install the wheel
+        shell: bash
+        run: |
+          maturin build --locked --out dist
+          python -m pip install --no-index --find-links dist csv-sql-inference
+      - run: ruff check python
+      - run: ruff format --check python
+      - run: mypy python/csv_sql_inference python/tests
+      - name: Check type stubs against the compiled module
+        run: python -m mypy.stubtest csv_sql_inference --allowlist python/stubtest-allowlist.txt
+      - run: pytest
+      # --pyargs imports the installed wheel; the source folder has no compiled extension.
+      - run: pytest --doctest-modules --pyargs csv_sql_inference
 
   msrv:
     name: Minimum supported Rust version

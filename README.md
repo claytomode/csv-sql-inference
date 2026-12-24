@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/claytomode/csv-sql-inference/actions/workflows/ci.yml/badge.svg)](https://github.com/claytomode/csv-sql-inference/actions/workflows/ci.yml)
 
-A fast command-line tool and Rust library that infers the strictest SQL type for every column of a
+A fast command-line tool, Rust library and Python package that infers the strictest SQL type for every column of a
 CSV file and generates a `CREATE TABLE` statement for your database, or a Python
 [SQLModel](https://sqlmodel.tiangolo.com/) class.
 
@@ -19,6 +19,15 @@ CSV file and generates a `CREATE TABLE` statement for your database, or a Python
 **Prebuilt binaries** for Linux (x86_64, ARM64; statically linked), macOS (Intel, Apple Silicon)
 and Windows are attached to each [GitHub Release](https://github.com/claytomode/csv-sql-inference/releases),
 along with SHA-256 checksums.
+
+**Python package** (Python 3.10 or newer; prebuilt wheels for Linux, macOS and Windows):
+
+```bash
+pip install csv-sql-inference
+```
+
+See [Python usage](#python-usage). The package is the library only; install the command-line tool
+with one of the options below.
 
 **From crates.io** (requires Rust 1.85 or newer):
 
@@ -229,7 +238,39 @@ Every value must use the same style: a column mixing timestamps with and without
 back to `VARCHAR`. In SQLModel output, timestamps are typed `NaiveDatetime` or `AwareDatetime` from
 Pydantic, as SQLModel requires.
 
-## Library usage
+## Python usage
+
+The Python package wraps the same Rust engine, so it is just as fast and gives the same results.
+It has no Python dependencies, and the code generators need nothing else installed: SQLModel
+output is plain text until you run it.
+
+```python
+from csv_sql_inference import infer_schema
+
+schema = infer_schema("products.csv", mode="smart", null_values=["NULL"])
+for column in schema:
+    print(column.name, column.sql_type, column.nullable)
+
+print(schema["price"].sql_type_for("postgres"))   # NUMERIC(18,2)
+print(schema.to_sql("products", "postgres", primary_key="id"))
+print(schema.to_sqlmodel("products", create_primary_key="row_id"))
+```
+
+- `infer_schema(source, ...)` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened
+  in binary mode. Keyword options mirror the CLI: `delimiter`, `quote`, `trim`, `mode`
+  (`"strict"` or `"smart"`), `prefer_float`, `null_values`, `max_rows` and `track_uniqueness`.
+  Files and `bytes` are read without holding the GIL.
+- `Schema` has `columns`, `row_count`, `sampled` and `suggested_primary_key` (needs
+  `track_uniqueness=True`), supports `len()`, iteration and `schema["column"]`, and generates
+  code with `to_sql(table, dialect, primary_key=..., create_primary_key=...)` and
+  `to_sqlmodel(table, ...)`.
+- `Column` has `name`, `sql_type` (generic SQL), `nullable`, `null_count`, `unique` and
+  `sql_type_for(dialect)`.
+- Errors raise `CsvSqlInferenceError` (malformed or empty CSV), its subclass `PrimaryKeyError`,
+  `OSError` subclasses such as `FileNotFoundError`, or `ValueError` for invalid options.
+- Fully typed: the package ships type stubs and a `py.typed` marker.
+
+## Rust library usage
 
 Add `csv-sql-inference` to your dependencies; in Rust code the crate is imported as
 `csv_sql_inference`.
@@ -259,17 +300,29 @@ cargo fmt --check
 cargo bench                                  # throughput benchmark
 ```
 
+The Python bindings live in `python/` and build with [maturin](https://www.maturin.rs/):
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install --group dev        # maturin, pytest, mypy, ruff, sqlmodel
+maturin develop                # build the extension into the virtualenv
+pytest                         # Python tests
+mypy python/csv_sql_inference python/tests
+python -m mypy.stubtest csv_sql_inference --allowlist python/stubtest-allowlist.txt
+```
+
 ### Releasing
 
-1. Update `version` in `Cargo.toml` and move the changelog entries under a dated heading for that
+1. Update `version` under `[workspace.package]` in `Cargo.toml` (the Rust crate and the Python
+   package share it) and move the changelog entries under a dated heading for that
    version (for example `## [0.3.0] - 2027-01-15`). Merge that to `main`.
 2. Tag the release commit and push the tag:
    ```bash
    git tag v0.3.0 && git push origin v0.3.0
    ```
 3. The release workflow checks that the tag matches `Cargo.toml`, builds binaries for every
-   platform, creates a GitHub Release using the changelog section as release notes, and publishes
-   to crates.io.
+   platform, creates a GitHub Release using the changelog section as release notes, publishes
+   to crates.io, and builds and publishes Python wheels and a source distribution to PyPI.
 
 Publishing uses crates.io
 [trusted publishing](https://crates.io/docs/trusted-publishing), so no API token is stored in the
@@ -282,8 +335,17 @@ repository. One-time setup:
 3. In the GitHub repository settings, create an environment named `crates-io` (optionally
    requiring your approval before each publish).
 
-CI runs formatting, Clippy, tests on Linux/macOS/Windows, an MSRV check, docs and a dependency
-security audit on every push and pull request.
+PyPI also uses [trusted publishing](https://docs.pypi.org/trusted-publishers/). One-time setup:
+
+1. On PyPI, go to **Your projects → Publishing → Add a new pending publisher** and enter project
+   name `csv-sql-inference`, owner `claytomode`, repository `csv-sql-inference`, workflow
+   `release.yml` and environment `pypi`. A pending publisher lets the first release create the
+   project, so no manual upload is needed.
+2. In the GitHub repository settings, create an environment named `pypi`.
+
+CI runs formatting, Clippy, tests on Linux/macOS/Windows, an MSRV check, docs, a dependency
+security audit, and the Python checks (Ruff, mypy, stub verification and pytest on Python 3.10 and
+3.14) on every push and pull request.
 
 ## License
 
