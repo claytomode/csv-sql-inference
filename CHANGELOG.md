@@ -14,6 +14,16 @@ All notable changes to this project are documented here. The format follows
 - `Column.kind`, `length`, `precision` and `scale` in the Python package.
 
 ### Fixed
+- MySQL DDL uses `DATETIME(6)` for timestamps; plain `DATETIME` rounded away fractional
+  seconds.
+- `load_csv` keeps microseconds on MySQL and SQL Server (it used `DATETIME`, which rounds to
+  seconds and milliseconds), including through the `pymssql` driver, which rounds `datetime`
+  parameters to milliseconds.
+- `load_csv` on MySQL and SQLite stored offset-aware timestamps as their wall-clock time with
+  the offset dropped, a different instant. They are now stored in UTC and read back as
+  UTC-aware `datetime` values.
+- A failed `load_csv` on MySQL left the new, empty table behind, because MySQL commits
+  `CREATE TABLE` immediately. It is now dropped again.
 - Generated SQLModel class and field names now follow Python's identifier rules exactly
   (Unicode `XID_Start`/`XID_Continue`). Names starting with a combining mark, or containing a
   letter whose case change is newer than Python's Unicode tables, used to produce code that
@@ -27,6 +37,9 @@ All notable changes to this project are documented here. The format follows
 ### Testing
 - Property-based tests, snapshot tests of all generated output, and two fuzz targets that run
   in CI.
+- The generated DDL for each dialect and the SQLAlchemy extra are tested against real
+  PostgreSQL, MySQL and SQL Server servers in CI, loading every fixture row and reading it back.
+- Coverage minimums: 90% of Rust lines and of Python branches. Python warnings fail the tests.
 
 ## [0.2.0] - 2026-12-24
 

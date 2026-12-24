@@ -123,10 +123,11 @@ jobs:
       # --pyargs imports the installed wheel; the source folder has no compiled extension.
       - run: pytest --doctest-modules --pyargs csv_sql_inference
 
-  postgres:
-    name: Python with PostgreSQL
+  databases:
+    name: Databases and Python coverage
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Throwaway test servers that exist only for this job; the passwords protect nothing.
     services:
       postgres:
         image: postgres:17
@@ -134,9 +135,30 @@ jobs:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: mysql
+          MYSQL_DATABASE: test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pmysql"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Csi-test-Passw0rd
+        ports: ["1433:1433"]
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Csi-test-Passw0rd -Q 'SELECT 1' -b -o /dev/null"
+          --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
     env:
-      CSI_TEST_DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+      CSI_TEST_DATABASE_URLS: >-
+        postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+        mysql+pymysql://root:mysql@127.0.0.1:3306/test
+        mssql+pymssql://sa:Csi-test-Passw0rd@127.0.0.1:1433/master
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,7 +178,39 @@ jobs:
         run: |
           maturin build --locked --out dist
           python -m pip install --no-index --find-links dist csv-sql-inference
-      - run: pytest python/tests/test_sqlalchemy.py
+      - name: Test against every database, with coverage
+        run: pytest --cov --cov-report=term --cov-fail-under=90
+      - name: Coverage summary
+        if: always()
+        run: python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY" || true
+
+  coverage:
+    name: Rust coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: cargo-llvm-cov
+      - name: Test with coverage
+        run: cargo llvm-cov --locked --all-targets --fail-under-lines 90
+      - name: Coverage summary
+        if: always()
+        run: |
+          {
+            echo '### Rust coverage'
+            echo '```'
+            cargo llvm-cov report --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   msrv:
     name: Minimum supported Rust version
@@ -291,7 +345,18 @@ jobs:
     name: CI passed
     if: always()
     needs:
-      [fmt, clippy, test, python, postgres, msrv, minimal-versions, docs, deny, workflows, fuzz]
+      - fmt
+      - clippy
+      - test
+      - python
+      - databases
+      - coverage
+      - msrv
+      - minimal-versions
+      - docs
+      - deny
+      - workflows
+      - fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

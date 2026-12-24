@@ -36,7 +36,10 @@ dev = [
     "maturin>=1.9,<2",
     "mypy>=1.18",
     "psycopg[binary]>=3.2",
+    "pymssql>=2.3",
+    "pymysql>=1.1",
     "pytest>=8.4",
+    "pytest-cov>=6.0",
     "ruff>=0.14",
     "sqlalchemy>=2.0",
     "sqlmodel>=0.0.27",
@@ -62,3 +65,14 @@ python_version = "3.10"
 testpaths = ["python/tests"]
 addopts = ["--strict-markers", "--strict-config"]
 xfail_strict = true
+# Warnings (deprecations, unclosed connections, ...) fail the suite instead of scrolling by.
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["csv_sql_inference"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:"]
