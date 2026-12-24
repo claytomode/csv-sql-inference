@@ -338,8 +338,8 @@ fn infer_schema(
 }
 
 /// Python bindings for `csv-sql-inference`.
-#[pymodule]
-fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pymodule(name = "_core")]
+fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(infer_schema, m)?)?;
     m.add_class::<Schema>()?;
     m.add_class::<Column>()?;

@@ -87,7 +87,8 @@ jobs:
       - name: Check type stubs against the compiled module
         run: python -m mypy.stubtest csv_sql_inference --allowlist python/stubtest-allowlist.txt
       - run: pytest
-      - run: pytest --doctest-modules python/csv_sql_inference
+      # --pyargs imports the installed wheel; the source folder has no compiled extension.
+      - run: pytest --doctest-modules --pyargs csv_sql_inference
 
   msrv:
     name: Minimum supported Rust version
