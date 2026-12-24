@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-24
+
+First release on crates.io and PyPI.
+
 ### Added
 - Python package `csv-sql-inference` on PyPI, built from the same Rust engine with PyO3:
   `infer_schema()` accepts a path, `bytes` or a binary file object, and `Schema.to_sql()` /
@@ -23,10 +27,6 @@ All notable changes to this project are documented here. The format follows
   rows were left unread (`InferenceOptions::max_rows`, `Schema::sampled`).
 - `InferenceOptions::track_uniqueness`, `Column::unique`, `Schema::suggested_primary_key` and
   `generate_sql_with` in the library.
-
-## [0.2.0] - 2026-12-16
-
-### Added
 - SQL dialects: `generic`, `postgres`, `mysql`, `sqlite`, `sqlserver` (`--dialect`).
 - Nullability inference: columns without nulls are emitted as `NOT NULL` / non-optional fields.
 - CLI options `--format`, `--table-name`, `--delimiter`, `--null`, `--trim`, `--output`, and
