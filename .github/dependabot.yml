@@ -11,3 +11,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Its tags are Rust versions: the MSRV job pins @1.85 on purpose, so never bump it.
+      # The other jobs use @stable, which has no version to bump.
+      - dependency-name: dtolnay/rust-toolchain
