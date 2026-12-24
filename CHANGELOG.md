@@ -6,41 +6,6 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Added
-- `sqlalchemy` extra for the Python package: `csv_sql_inference.sqlalchemy.load_csv()` infers
-  the schema, creates the table and inserts every row in one transaction, converting values to
-  `int`, `Decimal`, `date`, `datetime`, `uuid.UUID` and parsed JSON. Also `to_table()` and
-  `sqlalchemy_type()`. Tested on SQLite and PostgreSQL.
-- `Column.kind`, `length`, `precision` and `scale` in the Python package.
-
-### Fixed
-- MySQL DDL uses `DATETIME(6)` for timestamps; plain `DATETIME` rounded away fractional
-  seconds.
-- `load_csv` keeps microseconds on MySQL and SQL Server (it used `DATETIME`, which rounds to
-  seconds and milliseconds), including through the `pymssql` driver, which rounds `datetime`
-  parameters to milliseconds.
-- `load_csv` on MySQL and SQLite stored offset-aware timestamps as their wall-clock time with
-  the offset dropped, a different instant. They are now stored in UTC and read back as
-  UTC-aware `datetime` values.
-- A failed `load_csv` on MySQL left the new, empty table behind, because MySQL commits
-  `CREATE TABLE` immediately. It is now dropped again.
-- Generated SQLModel class and field names now follow Python's identifier rules exactly
-  (Unicode `XID_Start`/`XID_Continue`). Names starting with a combining mark, or containing a
-  letter whose case change is newer than Python's Unicode tables, used to produce code that
-  Python rejected.
-- Merging partial results is now exactly equivalent to a single pass when a column contains
-  scientific notation (internal state only; inferred types were already correct).
-
-### Changed
-- Small files are faster: row buffers are allocated as rows arrive instead of 16,384 up front.
-
-### Testing
-- Property-based tests, snapshot tests of all generated output, and two fuzz targets that run
-  in CI.
-- The generated DDL for each dialect and the SQLAlchemy extra are tested against real
-  PostgreSQL, MySQL and SQL Server servers in CI, loading every fixture row and reading it back.
-- Coverage minimums: 90% of Rust lines and of Python branches. Python warnings fail the tests.
-
 ## [0.2.0] - 2026-12-24
 
 First release on crates.io and PyPI.
@@ -49,7 +14,14 @@ First release on crates.io and PyPI.
 - Python package `csv-sql-inference` on PyPI, built from the same Rust engine with PyO3:
   `infer_schema()` accepts a path, `bytes` or a binary file object, and `Schema.to_sql()` /
   `Schema.to_sqlmodel()` generate code. Ships type stubs; wheels for Linux (glibc and musl),
-  macOS and Windows, Python 3.10+.
+  macOS and Windows, Python 3.10+. `Column.kind`, `length`, `precision` and `scale` give the
+  inferred type in structured form.
+- `sqlalchemy` extra for the Python package: `csv_sql_inference.sqlalchemy.load_csv()` infers
+  the schema, creates the table and inserts every row in one transaction, converting values to
+  `int`, `Decimal`, `date`, `datetime`, `uuid.UUID` and parsed JSON. Timestamps keep
+  microseconds on every database; offset-aware timestamps keep their instant (stored as UTC on
+  MySQL and SQLite). A failed load leaves no new table behind, MySQL included. Also
+  `to_table()` and `sqlalchemy_type()`. Tested on SQLite, PostgreSQL, MySQL and SQL Server.
 - UUID columns (`SqlType::Uuid`): `UUID` in PostgreSQL, `UNIQUEIDENTIFIER` in SQL Server,
   `CHAR(36)` in MySQL, `uuid.UUID` in SQLModel.
 - JSON columns (`SqlType::Json`) for values that are JSON objects or arrays: `JSONB` in
@@ -62,7 +34,8 @@ First release on crates.io and PyPI.
   rows were left unread (`InferenceOptions::max_rows`, `Schema::sampled`).
 - `InferenceOptions::track_uniqueness`, `Column::unique`, `Schema::suggested_primary_key` and
   `generate_sql_with` in the library.
-- SQL dialects: `generic`, `postgres`, `mysql`, `sqlite`, `sqlserver` (`--dialect`).
+- SQL dialects: `generic`, `postgres`, `mysql`, `sqlite`, `sqlserver` (`--dialect`). The
+  generated `CREATE TABLE` is tested on real PostgreSQL, MySQL, SQL Server and SQLite servers.
 - Nullability inference: columns without nulls are emitted as `NOT NULL` / non-optional fields.
 - CLI options `--format`, `--table-name`, `--delimiter`, `--null`, `--trim`, `--output`, and
   reading from stdin with `-`. `.tsv` files default to tab-delimited.
@@ -83,10 +56,14 @@ First release on crates.io and PyPI.
   `InferenceOptions` is built with `InferenceOptions::new().with_*(...)` methods. The public
   structs and enums are `#[non_exhaustive]`, so later releases can add fields and variants
   without breaking changes.
-- CI (fmt, Clippy, cross-platform tests, MSRV, docs, `cargo audit`) and Dependabot.
+- CI: fmt, Clippy, tests on Linux, macOS and Windows, property-based and snapshot tests,
+  fuzzing, tests against real databases, coverage minimums, MSRV and minimal-versions builds,
+  docs, `cargo deny` and workflow security linting, with every action pinned to a commit.
+  Dependabot keeps dependencies and actions current.
 - MIT license.
-- Release workflow: tagging `vX.Y.Z` builds Linux, macOS and Windows binaries, creates a
-  GitHub Release and publishes to crates.io via trusted publishing.
+- Release workflow: tagging `vX.Y.Z` builds Linux, macOS and Windows binaries with signed
+  build provenance, creates a GitHub Release, and publishes to crates.io and PyPI via trusted
+  publishing.
 
 ### Changed
 - The package and binary are renamed to `csv-sql-inference` (kebab-case). The library is
@@ -110,6 +87,8 @@ First release on crates.io and PyPI.
 
 ### Fixed
 - Panic when converting table names that start with a non-ASCII character.
+- Generated SQLModel class and field names follow Python's identifier rules exactly; some
+  Unicode names used to produce code that Python rejected.
 - Errors exit with a non-zero status and a message, without a debug dump.
 
 ## [0.1.0]
