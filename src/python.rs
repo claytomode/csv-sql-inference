@@ -7,6 +7,8 @@ use crate::error::Result;
 use crate::inference::SqlType;
 use crate::schema::Schema;
 
+use unicode_ident::{is_xid_continue, is_xid_start};
+
 /// How the primary key of the generated model is chosen.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[non_exhaustive]
@@ -211,11 +213,11 @@ fn python_identifier(name: &str, index: usize) -> String {
     let mut ident = String::with_capacity(name.len());
     let mut prev_lower_or_digit = false;
     for ch in name.chars() {
-        if ch.is_alphanumeric() {
+        if ch != '_' && is_xid_continue(ch) {
             if ch.is_uppercase() && prev_lower_or_digit {
                 ident.push('_');
             }
-            ident.extend(ch.to_lowercase());
+            ident.push_str(&change_case(ch, char::to_lowercase));
             prev_lower_or_digit = ch.is_lowercase() || ch.is_numeric();
         } else {
             if !ident.ends_with('_') {
@@ -227,7 +229,7 @@ fn python_identifier(name: &str, index: usize) -> String {
     let ident = ident.trim_matches('_');
     let mut ident = if ident.is_empty() {
         format!("column_{}", index + 1)
-    } else if ident.starts_with(|c: char| c.is_numeric()) {
+    } else if !ident.starts_with(is_xid_start) {
         // Leading underscores make Pydantic treat a field as private, so prefix instead.
         format!("col_{ident}")
     } else {
@@ -252,25 +254,37 @@ fn unique(base: &str, used: &mut HashSet<String>) -> String {
 /// Converts a table name into a `PascalCase` Python class name.
 fn class_name(table_name: &str) -> String {
     let mut name: String = table_name
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| c == '_' || !is_xid_continue(c))
         .filter(|word| !word.is_empty())
         .map(|word| {
             let mut chars = word.chars();
             chars.next().map_or_else(String::new, |first| {
-                first
-                    .to_uppercase()
-                    .chain(chars.flat_map(char::to_lowercase))
-                    .collect()
+                let mut out = change_case(first, char::to_uppercase);
+                for ch in chars {
+                    out.push_str(&change_case(ch, char::to_lowercase));
+                }
+                out
             })
         })
         .collect();
-    if name.is_empty() || name.starts_with(|c: char| c.is_numeric()) {
+    if !name.starts_with(is_xid_start) {
         name.insert_str(0, "Table");
     }
     if PYTHON_KEYWORDS.contains(&name.as_str()) {
         name.push('_');
     }
     name
+}
+
+/// Changes the case of `ch`, keeping it unchanged when the result would not be valid in an
+/// identifier (the standard library can know newer Unicode characters than Python does).
+fn change_case<I: Iterator<Item = char>>(ch: char, case: impl FnOnce(char) -> I) -> String {
+    let changed: String = case(ch).collect();
+    if changed.chars().all(is_xid_continue) {
+        changed
+    } else {
+        ch.to_string()
+    }
 }
 
 /// Renders a Python string literal.
@@ -505,5 +519,8 @@ class SimpleUsers(SQLModel, table=True):
         assert_eq!(class_name("élan"), "Élan");
         assert_eq!(class_name("none"), "None_");
         assert_eq!(class_name(""), "Table");
+        // A combining mark may continue an identifier but not start one.
+        assert_eq!(class_name("\u{11100}"), "Table\u{11100}");
+        assert_eq!(python_identifier("\u{11100}x", 0), "col_\u{11100}x");
     }
 }

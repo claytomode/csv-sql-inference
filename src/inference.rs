@@ -197,6 +197,12 @@ struct DecimalShape {
 }
 
 impl DecimalShape {
+    const INEXACT: Self = Self {
+        exact: false,
+        integer_digits: 0,
+        fraction_digits: 0,
+    };
+
     const fn new() -> Self {
         Self {
             exact: true,
@@ -210,7 +216,8 @@ impl DecimalShape {
             return;
         }
         if value.contains(['e', 'E']) {
-            self.exact = false;
+            // Digit counts no longer matter; reset them so the state is order-independent.
+            *self = Self::INEXACT;
             return;
         }
         let unsigned = value.strip_prefix(['+', '-']).unwrap_or(value);
@@ -221,8 +228,11 @@ impl DecimalShape {
     }
 
     fn merge(self, other: Self) -> Self {
+        if !self.exact || !other.exact {
+            return Self::INEXACT;
+        }
         Self {
-            exact: self.exact && other.exact,
+            exact: true,
             integer_digits: self.integer_digits.max(other.integer_digits),
             fraction_digits: self.fraction_digits.max(other.fraction_digits),
         }
