@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **`NULL`, `null`, `Null`, `N/A`, `n/a`, `#N/A`, `NaN` and `nan` are now null by default**, as
+  empty fields are. `--no-default-nulls` (`InferenceOptions::default_null_values`,
+  `default_null_values=False` in Python) turns this off. `NA` and `None` stay values, since `NA`
+  is also a country code; add them with `--null`.
+- `yes`/`no` and `y`/`n` (case-insensitive) are now booleans.
+- The SQLAlchemy loader reads nulls, dates, times and booleans exactly as inference did.
+
+### Added
+- Dates written as month, day and year (`12/31/2024`) or day, month and year (`31.12.2024`),
+  with `/`, `-` or `.` separators, are now `DATE`. When both orders fit every value, dates are read
+  month-first; `--date-order dmy` (`InferenceOptions::date_order`, `date_order="dmy"`) reads them
+  day-first. `Column::date_format` says how a date column is written.
+- `TIME` columns for times of day (`9:30`, `17:45:10.25`): `TIME` in every dialect except MySQL
+  (`TIME(6)`) and SQLite (`TEXT`), `time` in SQLModel and the SQLAlchemy loader.
+- Notes explaining unexpected types: when at most three values keep a column from getting a
+  type, a note names them and their rows, for example `"invalid-date" (row 3) is not a date; the
+  other 3 values are`. The CLI prints notes to stderr (`--quiet` hides them); the library has
+  `Column::note` and `ColumnInferrer::explain`, Python `Column.note`.
+- `DEFAULT_NULL_VALUES`, `InferenceOptions::is_null` and `ColumnInferrer::observe_in_row` in the
+  library; `DEFAULT_NULL_VALUES` in Python.
+
+### Fixed
+- SQLModel output for a column named like a type it imports, such as `date`, no longer breaks the
+  class: the field is renamed (`date_`) and mapped to the column, as `metadata` already was.
+
 ## [0.2.0] - 2026-12-24
 
 First release on crates.io and PyPI.

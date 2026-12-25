@@ -256,3 +256,59 @@ fn max_rows_samples_and_warns() {
         .stdout(predicate::str::contains("\"n\" INTEGER NOT NULL"))
         .stderr(predicate::str::contains("first 2 rows only"));
 }
+
+#[test]
+fn notes_explain_text_columns_and_quiet_hides_them() {
+    let csv = "day,n\n2024-01-01,1\n2024-01-02,2\ninvalid-date,3\n2024-01-04,4\n";
+    cmd().arg("-").write_stdin(csv).assert().success().stderr(
+        "note: column \"day\" is VARCHAR(12): \"invalid-date\" (row 3) is not a date; \
+             the other 3 values are\n",
+    );
+    cmd()
+        .args(["-", "--quiet"])
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn default_null_values_and_opting_out() {
+    let csv = "n\n1\n25\nNULL\nN/A\n";
+    cmd()
+        .arg("-")
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"n\" INTEGER\n"));
+    cmd()
+        .args(["-", "--no-default-nulls", "--quiet"])
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"n\" VARCHAR(4) NOT NULL"));
+}
+
+#[test]
+fn new_types_and_date_order() {
+    let csv = "us,eu,ambiguous,at,ok\n\
+               12/31/2024,31.12.2024,01/02/2024,9:30,yes\n\
+               1/15/2024,15.1.2024,03/04/2024,17:45:10,No\n";
+    cmd()
+        .args(["-", "--dialect", "postgres", "--date-order", "dmy"])
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stdout(
+            "CREATE TABLE \"my_table\" (\n  \
+               \"us\" DATE NOT NULL,\n  \
+               \"eu\" DATE NOT NULL,\n  \
+               \"ambiguous\" DATE NOT NULL,\n  \
+               \"at\" TIME NOT NULL,\n  \
+               \"ok\" BOOLEAN NOT NULL\n);\n",
+        )
+        .stderr(predicate::str::contains(
+            "note: column \"ambiguous\" is DATE: every date could be read as day/month/year or \
+             month/day/year; read as day/month/year",
+        ));
+}

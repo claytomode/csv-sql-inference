@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from csv_sql_inference import (
+    DEFAULT_NULL_VALUES,
     DIALECTS,
     Column,
     CsvSqlInferenceError,
@@ -116,11 +117,40 @@ def test_options() -> None:
     assert infer_schema(b"s\nab\n", mode="smart")["s"].sql_type == "VARCHAR(16)"
 
 
+def test_default_null_values() -> None:
+    data = b"n\n1\nNULL\nN/A\n25\n"
+    column = infer_schema(data)["n"]
+    assert (column.sql_type, column.null_count) == ("INTEGER", 2)
+    assert infer_schema(data, default_null_values=False)["n"].sql_type == "VARCHAR(4)"
+    assert "NULL" in DEFAULT_NULL_VALUES
+    assert "NA" not in DEFAULT_NULL_VALUES
+
+
+def test_new_types_and_date_formats() -> None:
+    data = b"us,eu,iso,ambiguous,at,ok\n12/31/2024,31.12.2024,2024-12-31,01/02/2024,9:30,yes\n"
+    schema = infer_schema(data)
+    assert [c.kind for c in schema] == ["date", "date", "date", "date", "time", "boolean"]
+    assert [c.date_format for c in schema] == ["mdy", "dmy", "iso", "mdy", None, None]
+    assert infer_schema(data, date_order="dmy")["ambiguous"].date_format == "dmy"
+    assert schema["at"].sql_type_for("mysql") == "TIME(6)"
+
+
+def test_notes() -> None:
+    schema = infer_schema(b"day,n\n2024-01-01,1\n2024-01-02,2\noops,3\n2024-01-04,4\n")
+    assert schema["day"].note == '"oops" (row 3) is not a date; the other 3 values are'
+    assert schema["n"].note is None
+    note = infer_schema(b"d\n01/02/2024\n")["d"].note
+    assert note is not None
+    assert note.endswith("read as month/day/year")
+
+
 def test_invalid_options() -> None:
     with pytest.raises(ValueError, match="single ASCII character"):
         infer_schema(CSV, delimiter=";;")
     with pytest.raises(ValueError, match="unknown mode"):
         infer_schema(CSV, mode="loose")
+    with pytest.raises(ValueError, match="unknown date order"):
+        infer_schema(CSV, date_order="ymd")
 
 
 def test_max_rows() -> None:

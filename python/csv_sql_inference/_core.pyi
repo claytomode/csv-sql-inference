@@ -4,9 +4,11 @@ from typing import Literal, Protocol, TypeAlias, final
 
 __version__: str
 DIALECTS: list[str]
+DEFAULT_NULL_VALUES: list[str]
 
 _Dialect: TypeAlias = Literal["generic", "postgres", "mysql", "sqlite", "sqlserver"]
 _Mode: TypeAlias = Literal["strict", "smart"]
+_DateOrder: TypeAlias = Literal["mdy", "dmy"]
 _Kind: TypeAlias = Literal[
     "integer",
     "bigint",
@@ -18,6 +20,7 @@ _Kind: TypeAlias = Literal[
     "boolean",
     "datetime",
     "datetime_tz",
+    "time",
     "uuid",
     "json",
 ]
@@ -48,6 +51,10 @@ class Column:
     def null_count(self) -> int: ...
     @property
     def unique(self) -> bool | None: ...
+    @property
+    def date_format(self) -> Literal["iso", "mdy", "dmy"] | None: ...
+    @property
+    def note(self) -> str | None: ...
     def sql_type_for(self, dialect: _Dialect | str) -> str: ...
 
 @final
@@ -89,6 +96,8 @@ def infer_schema(
     mode: _Mode | str = "strict",
     prefer_float: bool = False,
     null_values: Sequence[str] | None = None,
+    default_null_values: bool = True,
+    date_order: _DateOrder | str = "mdy",
     max_rows: int | None = None,
     track_uniqueness: bool = False,
 ) -> Schema: ...

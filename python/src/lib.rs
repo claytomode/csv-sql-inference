@@ -8,8 +8,8 @@ use std::io::{self, BufReader, Read};
 use std::path::PathBuf;
 
 use csv_sql_inference::{
-    self as core, Dialect, Error, InferenceOptions, Mode, PkStrategy, SqlType, generate_sql_with,
-    generate_sqlmodel, infer_schema_with,
+    self as core, DEFAULT_NULL_VALUES, DateFormat, DateOrder, Dialect, Error, InferenceOptions,
+    Mode, PkStrategy, SqlType, generate_sql_with, generate_sqlmodel, infer_schema_with,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyKeyError, PyTypeError, PyValueError};
@@ -63,7 +63,7 @@ impl Column {
     }
 
     /// The type's kind: `"integer"`, `"bigint"`, `"float"`, `"decimal"`, `"char"`, `"varchar"`,
-    /// `"date"`, `"boolean"`, `"datetime"`, `"datetime_tz"`, `"uuid"` or `"json"`.
+    /// `"date"`, `"boolean"`, `"datetime"`, `"datetime_tz"`, `"time"`, `"uuid"` or `"json"`.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner.sql_type {
@@ -77,6 +77,7 @@ impl Column {
             SqlType::Boolean => "boolean",
             SqlType::Datetime => "datetime",
             SqlType::DatetimeTz => "datetime_tz",
+            SqlType::Time => "time",
             SqlType::Uuid => "uuid",
             SqlType::Json => "json",
             // `SqlType` is non-exhaustive; a new kind needs a name here before release.
@@ -127,6 +128,26 @@ impl Column {
     #[getter]
     fn unique(&self) -> Option<bool> {
         self.inner.unique
+    }
+
+    /// For a `"date"` column, how its values are written: `"iso"` (`2024-12-31`), `"mdy"`
+    /// (`12/31/2024`) or `"dmy"` (`31/12/2024`); otherwise `None`.
+    #[getter]
+    fn date_format(&self) -> Option<&'static str> {
+        self.inner.date_format.map(|f| match f {
+            DateFormat::Iso => "iso",
+            DateFormat::MonthFirst => "mdy",
+            DateFormat::DayFirst => "dmy",
+            // `DateFormat` is non-exhaustive; a new format needs a name here before release.
+            _ => "unknown",
+        })
+    }
+
+    /// Why the column got a type that may be unexpected, such as the few values that kept it
+    /// from being a date, or `None`.
+    #[getter]
+    fn note(&self) -> Option<&str> {
+        self.inner.note.as_deref()
     }
 
     /// The inferred type as spelled in `dialect`.
@@ -264,6 +285,16 @@ fn parse_mode(name: &str) -> PyResult<Mode> {
     }
 }
 
+fn parse_date_order(name: &str) -> PyResult<DateOrder> {
+    match name.to_ascii_lowercase().as_str() {
+        "mdy" => Ok(DateOrder::MonthFirst),
+        "dmy" => Ok(DateOrder::DayFirst),
+        _ => Err(PyValueError::new_err(format!(
+            "unknown date order {name:?}; expected \"mdy\" or \"dmy\""
+        ))),
+    }
+}
+
 fn pk_strategy(primary_key: Option<String>, create: Option<String>) -> PyResult<PkStrategy> {
     match (primary_key, create) {
         (Some(_), Some(_)) => Err(PyValueError::new_err(
@@ -330,10 +361,13 @@ impl Read for PyFileReader<'_> {
     mode = "strict",
     prefer_float = false,
     null_values = None,
+    default_null_values = true,
+    date_order = "mdy",
     max_rows = None,
     track_uniqueness = false,
 ))]
-#[allow(clippy::too_many_arguments)]
+// These mirror Python keyword arguments.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 fn infer_schema(
     py: Python<'_>,
     source: &Bound<'_, PyAny>,
@@ -343,6 +377,8 @@ fn infer_schema(
     mode: &str,
     prefer_float: bool,
     null_values: Option<Vec<String>>,
+    default_null_values: bool,
+    date_order: &str,
     max_rows: Option<u64>,
     track_uniqueness: bool,
 ) -> PyResult<Schema> {
@@ -353,6 +389,8 @@ fn infer_schema(
         .with_mode(parse_mode(mode)?)
         .with_prefer_float(prefer_float)
         .with_null_values(null_values.unwrap_or_default())
+        .with_default_null_values(default_null_values)
+        .with_date_order(parse_date_order(date_order)?)
         .with_max_rows(max_rows)
         .with_track_uniqueness(track_uniqueness);
 
@@ -398,6 +436,7 @@ fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("PrimaryKeyError", m.py().get_type::<PrimaryKeyError>())?;
     m.add("DIALECTS", Dialect::ALL.map(Dialect::name).to_vec())?;
+    m.add("DEFAULT_NULL_VALUES", DEFAULT_NULL_VALUES.to_vec())?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

@@ -8,11 +8,14 @@ use csv::{ReaderBuilder, StringRecord, Trim};
 use rayon::prelude::*;
 
 use crate::error::{Error, Result};
-use crate::inference::{ColumnInferrer, InferredType, Mode, SqlType};
+use crate::inference::{ColumnInferrer, DateFormat, DateOrder, InferredType, Mode, SqlType};
 use crate::python::PkStrategy;
 
 /// Number of records buffered before they are inferred in parallel.
 const BATCH_SIZE: usize = 16 * 1024;
+
+/// Fewest records one parallel task infers.
+const MIN_ROWS_PER_TASK: usize = 1024;
 
 /// Uniqueness is tracked for at most this many distinct values per column (about 16 MB each);
 /// beyond that a column's uniqueness is reported as unknown.
@@ -20,6 +23,12 @@ const MAX_UNIQUENESS_TRACKED: usize = 1 << 20;
 
 /// Values longer than this many bytes are not plausible keys, so their column is not tracked.
 const MAX_KEY_LEN: usize = 64;
+
+/// Values treated as `NULL` by default, in addition to the empty string (see
+/// [`InferenceOptions::default_null_values`]). `NA` and `None` are left out because they are
+/// also real values, such as the country code for Namibia.
+pub const DEFAULT_NULL_VALUES: &[&str] =
+    &["NULL", "null", "Null", "N/A", "n/a", "#N/A", "NaN", "nan"];
 
 /// Options controlling how CSV input is read and interpreted.
 ///
@@ -36,6 +45,8 @@ const MAX_KEY_LEN: usize = 64;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
+// Independent switches, each set with its own `with_*` method.
+#[allow(clippy::struct_excessive_bools)]
 pub struct InferenceOptions {
     /// Field delimiter. Defaults to `,`.
     pub delimiter: u8,
@@ -47,8 +58,15 @@ pub struct InferenceOptions {
     pub mode: Mode,
     /// Infer `FLOAT` instead of exact `DECIMAL(p,s)` for non-integer numbers.
     pub prefer_float: bool,
-    /// Values that represent SQL `NULL` in addition to the empty string. Compared exactly.
+    /// Values that represent SQL `NULL` in addition to the empty string and, unless
+    /// [`default_null_values`](Self::default_null_values) is off, [`DEFAULT_NULL_VALUES`].
+    /// Compared exactly.
     pub null_values: Vec<String>,
+    /// Also treat [`DEFAULT_NULL_VALUES`] (`NULL`, `N/A`, `NaN`, ...) as `NULL`. On by default.
+    pub default_null_values: bool,
+    /// Which number comes first in dates such as `01/02/2024` when every date in a column could
+    /// be read either way. Defaults to [`DateOrder::MonthFirst`].
+    pub date_order: DateOrder,
     /// Check which columns are unique, filling in [`Column::unique`]. Off by default because it
     /// makes inference noticeably slower.
     pub track_uniqueness: bool,
@@ -66,6 +84,8 @@ impl Default for InferenceOptions {
             mode: Mode::Strict,
             prefer_float: false,
             null_values: Vec::new(),
+            default_null_values: true,
+            date_order: DateOrder::MonthFirst,
             track_uniqueness: false,
             max_rows: None,
         }
@@ -73,8 +93,9 @@ impl Default for InferenceOptions {
 }
 
 impl InferenceOptions {
-    /// Default options: comma-delimited, `"` quotes, no trimming, only empty fields are null,
-    /// [`Mode::Strict`], and `DECIMAL` for fractional numbers.
+    /// Default options: comma-delimited, `"` quotes, no trimming, empty fields and
+    /// [`DEFAULT_NULL_VALUES`] are null, [`Mode::Strict`], `DECIMAL` for fractional numbers,
+    /// and ambiguous dates read month-first.
     pub fn new() -> Self {
         Self::default()
     }
@@ -129,6 +150,27 @@ impl InferenceOptions {
         self
     }
 
+    /// Sets whether [`DEFAULT_NULL_VALUES`] are treated as `NULL`.
+    #[must_use]
+    pub fn with_default_null_values(mut self, enabled: bool) -> Self {
+        self.default_null_values = enabled;
+        self
+    }
+
+    /// Sets which order ambiguous dates such as `01/02/2024` are read in.
+    #[must_use]
+    pub fn with_date_order(mut self, order: DateOrder) -> Self {
+        self.date_order = order;
+        self
+    }
+
+    /// Whether `value` is read as `NULL` with these options.
+    pub fn is_null(&self, value: &str) -> bool {
+        value.is_empty()
+            || (self.default_null_values && DEFAULT_NULL_VALUES.contains(&value))
+            || self.null_values.iter().any(|v| v == value)
+    }
+
     /// Adds a value that represents `NULL`, in addition to the empty string.
     #[must_use]
     pub fn with_null_value(mut self, value: impl Into<String>) -> Self {
@@ -167,6 +209,12 @@ pub struct Column {
     /// ([`InferenceOptions::track_uniqueness`] off, values longer than 64 bytes, or more than
     /// about a million rows).
     pub unique: Option<bool>,
+    /// For a [`SqlType::Date`] column, how its values are written; `None` for other types.
+    pub date_format: Option<DateFormat>,
+    /// Why the column got a type that may be unexpected, if it did: the few values that kept it
+    /// from a stricter type, or which order ambiguous dates were read in. See
+    /// [`ColumnInferrer::explain`].
+    pub note: Option<String>,
 }
 
 /// The inferred schema of a CSV file.
@@ -298,11 +346,15 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
         return Err(Error::EmptyInput);
     }
 
-    let null_values: HashSet<&str> = options.null_values.iter().map(String::as_str).collect();
+    let mut null_values: HashSet<&str> = options.null_values.iter().map(String::as_str).collect();
+    if options.default_null_values {
+        null_values.extend(DEFAULT_NULL_VALUES);
+    }
     let is_null = |v: &str| v.is_empty() || null_values.contains(v);
+    let new_inferrer = ColumnInferrer::new().with_date_order(options.date_order);
 
     let width = headers.len();
-    let mut inferrers = vec![ColumnInferrer::new(); width];
+    let mut inferrers = vec![new_inferrer.clone(); width];
     // Grown on demand and reused between batches, so small inputs stay cheap.
     let mut batch: Vec<StringRecord> = Vec::new();
     let mut row_count = 0u64;
@@ -334,27 +386,10 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
         if filled == 0 {
             break;
         }
+        let first_row = row_count + 1;
         row_count += filled as u64;
 
-        let partial = batch[..filled]
-            .par_iter()
-            .fold(
-                || vec![ColumnInferrer::new(); width],
-                |mut acc, record| {
-                    for (inferrer, value) in acc.iter_mut().zip(record.iter()) {
-                        if is_null(value) {
-                            inferrer.observe_null();
-                        } else {
-                            inferrer.observe(value);
-                        }
-                    }
-                    acc
-                },
-            )
-            .reduce(
-                || vec![ColumnInferrer::new(); width],
-                |a, b| merge_all(a, &b),
-            );
+        let partial = infer_batch(&batch[..filled], first_row, width, &new_inferrer, &is_null);
         inferrers = merge_all(inferrers, &partial);
 
         update_uniqueness(&mut uniqueness, &batch[..filled], &is_null);
@@ -372,6 +407,8 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
             let InferredType {
                 mut sql_type,
                 nullable,
+                date_format,
+                ..
             } = inferrer.finish_with(options.mode);
             if options.prefer_float && matches!(sql_type, SqlType::Decimal { .. }) {
                 sql_type = SqlType::Float;
@@ -382,6 +419,8 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
                 nullable,
                 null_count: inferrer.null_count(),
                 unique: uniqueness.result(),
+                date_format,
+                note: inferrer.explain(),
             }
         })
         .collect();
@@ -391,6 +430,39 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
         row_count,
         sampled,
     })
+}
+
+/// Infers each column of a batch of records in parallel; `first_row` is the data row number of
+/// the first record.
+fn infer_batch(
+    records: &[StringRecord],
+    first_row: u64,
+    width: usize,
+    new_inferrer: &ColumnInferrer,
+    is_null: &(impl Fn(&str) -> bool + Sync),
+) -> Vec<ColumnInferrer> {
+    records
+        .par_iter()
+        // Each chunk starts with fresh inferrers; small chunks would repeat that set-up cost.
+        .with_min_len(MIN_ROWS_PER_TASK)
+        .enumerate()
+        .fold(
+            || vec![new_inferrer.clone(); width],
+            |mut acc, (i, record)| {
+                for (inferrer, value) in acc.iter_mut().zip(record.iter()) {
+                    if is_null(value) {
+                        inferrer.observe_null();
+                    } else {
+                        inferrer.observe_in_row(value, first_row + i as u64);
+                    }
+                }
+                acc
+            },
+        )
+        .reduce(
+            || vec![new_inferrer.clone(); width],
+            |a, b| merge_all(a, &b),
+        )
 }
 
 /// Tracks whether every value in a column is non-null and distinct.
@@ -628,12 +700,76 @@ mod tests {
         let options = InferenceOptions {
             delimiter: b';',
             trim: true,
-            null_values: vec!["NULL".into(), "N/A".into()],
+            null_values: vec!["missing".into(), "-".into()],
             ..InferenceOptions::default()
         };
-        let schema = infer_schema_with(&b"a;b\n 1 ;NULL\nN/A; x \n"[..], &options).unwrap();
+        let schema = infer_schema_with(&b"a;b\n 1 ;missing\n-; x \n"[..], &options).unwrap();
         assert_eq!(schema.types(), [SqlType::Boolean, SqlType::Char(1)]);
         assert!(schema.columns.iter().all(|c| c.nullable));
+    }
+
+    #[test]
+    fn default_null_values() {
+        let csv = "n,s\n1,NULL\nN/A,x\nNaN,\n4,#N/A\n";
+        let schema = infer(csv);
+        assert_eq!(schema.types(), [SqlType::Integer, SqlType::Char(1)]);
+        let nulls: Vec<u64> = schema.columns.iter().map(|c| c.null_count).collect();
+        assert_eq!(nulls, [2, 3]);
+
+        let options = InferenceOptions::new().with_default_null_values(false);
+        let schema = infer_schema_with(csv.as_bytes(), &options).unwrap();
+        assert_eq!(schema.types(), [SqlType::Varchar(3), SqlType::Varchar(4)]);
+
+        // `NA` is a real value by default (Namibia), but can be added.
+        let schema = infer("country\nNA\nUS\n");
+        assert_eq!(schema.columns[0].null_count, 0);
+        let options = InferenceOptions::new().with_null_value("NA");
+        assert!(options.is_null("NA") && options.is_null("NULL") && options.is_null(""));
+        assert!(!InferenceOptions::new().is_null("NA"));
+    }
+
+    #[test]
+    fn date_order_option() {
+        let csv = "d\n01/02/2024\n03/04/2024\n";
+        let column = |options: InferenceOptions| {
+            infer_schema_with(csv.as_bytes(), &options)
+                .unwrap()
+                .columns
+                .remove(0)
+        };
+        let month_first = column(InferenceOptions::new());
+        assert_eq!(month_first.sql_type, SqlType::Date);
+        assert_eq!(month_first.date_format, Some(DateFormat::MonthFirst));
+        assert!(
+            month_first
+                .note
+                .unwrap()
+                .ends_with("read as month/day/year")
+        );
+        let day_first = column(InferenceOptions::new().with_date_order(DateOrder::DayFirst));
+        assert_eq!(day_first.date_format, Some(DateFormat::DayFirst));
+    }
+
+    #[test]
+    fn notes_name_rows_across_batches() {
+        use std::fmt::Write;
+        let mut csv = String::from("n\n");
+        for i in 0..BATCH_SIZE * 2 {
+            let value = if i == BATCH_SIZE + 6 {
+                "oops".to_owned()
+            } else {
+                i.to_string()
+            };
+            writeln!(csv, "{value}").unwrap();
+        }
+        let schema = infer(&csv);
+        let expected = format!(
+            "\"oops\" (row {}) is not an integer; the other {} values are",
+            BATCH_SIZE + 7,
+            BATCH_SIZE * 2 - 1
+        );
+        assert_eq!(schema.columns[0].note.as_deref(), Some(expected.as_str()));
+        assert_eq!(infer("a\n1\n2\n").columns[0].note, None);
     }
 
     #[test]

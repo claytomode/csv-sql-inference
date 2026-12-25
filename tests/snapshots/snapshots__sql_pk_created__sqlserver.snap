@@ -20,5 +20,9 @@ CREATE TABLE [every_type] (
   [payload] NVARCHAR(MAX) NOT NULL,
   [class] NCHAR(1) NOT NULL,
   [2024 total] INT,
+  [opens_at] TIME,
+  [us_date] DATE NOT NULL,
+  [eu_date] DATE NOT NULL,
+  [yes_no] BIT NOT NULL,
   [EmptyCol] NVARCHAR(1)
 );

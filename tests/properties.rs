@@ -53,6 +53,18 @@ fn value() -> impl Strategy<Value = String> {
         }),
         prop_oneof![Just("{}"), Just("[1, 2]"), Just(r#"{"a": [true, null]}"#)]
             .prop_map(str::to_owned),
+        prop_oneof![Just("yes"), Just("No"), Just("Y"), Just("n")].prop_map(str::to_owned),
+        (0u32..24, 0u32..60, prop::option::of(0u32..60)).prop_map(|(h, m, s)| match s {
+            Some(s) => format!("{h:02}:{m:02}:{s:02}"),
+            None => format!("{h}:{m:02}"),
+        }),
+        (
+            1u32..=31,
+            1u32..=31,
+            1900u32..2100,
+            prop_oneof![Just('/'), Just('-'), Just('.')]
+        )
+            .prop_map(|(a, b, y, sep)| format!("{a}{sep}{b}{sep}{y}")),
         "[0-9]{1,6}",
         "\\PC{1,12}",
     ]
@@ -132,6 +144,29 @@ proptest! {
         prop_assert_eq!(&merged, &whole);
         let reversed = observe_all(&values[at..]).merge(&observe_all(&values[..at]));
         prop_assert_eq!(&reversed, &whole);
+    }
+
+    /// Row numbers make no difference to merging either: explanations come out the same.
+    #[test]
+    fn merge_with_rows_is_independent_of_split(
+        values in column(),
+        split in any::<prop::sample::Index>(),
+    ) {
+        let observe_rows = |range: std::ops::Range<usize>| {
+            let mut inferrer = ColumnInferrer::new();
+            for i in range {
+                match &values[i] {
+                    Some(v) => inferrer.observe_in_row(v, i as u64 + 1),
+                    None => inferrer.observe_null(),
+                }
+            }
+            inferrer
+        };
+        let at = split.index(values.len() + 1);
+        let whole = observe_rows(0..values.len());
+        let merged = observe_rows(at..values.len()).merge(&observe_rows(0..at));
+        prop_assert_eq!(merged.explain(), whole.explain());
+        prop_assert_eq!(&merged, &whole);
     }
 
     /// The order of the rows never changes the result.
