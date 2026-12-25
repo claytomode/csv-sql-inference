@@ -25,6 +25,19 @@ print(schema.to_sql("products", "postgres"))             # or CREATE TABLE DDL
 
 ## Installation
 
+**Try it without installing anything** (needs [uv](https://docs.astral.sh/uv/)):
+
+```bash
+uvx csv-sql-inference data.csv
+```
+
+**Install the command-line tool** with whichever you have; none of them needs Rust:
+
+```bash
+uv tool install csv-sql-inference
+pipx install csv-sql-inference
+```
+
 **Prebuilt binaries** for Linux (x86_64, ARM64; statically linked), macOS (Intel, Apple Silicon)
 and Windows are attached to each [GitHub Release](https://github.com/claytomode/csv-sql-inference/releases),
 along with SHA-256 checksums.
@@ -44,8 +57,8 @@ uv pip install csv-sql-inference  # into the current virtual environment
 
 Add the `sqlalchemy` extra (`csv-sql-inference[sqlalchemy]`) to
 [load CSV files straight into a database](#loading-into-a-database-with-sqlalchemy).
-See [Python usage](#python-usage). The package is the library only; install the command-line tool
-with one of the options below.
+See [Python usage](#python-usage). The package also installs the `csv-sql-inference` command
+(`python -m csv_sql_inference` works too).
 
 **From crates.io** (requires Rust 1.85 or newer):
 
@@ -373,7 +386,12 @@ table = load_csv(engine, "products.csv", "products", primary_key="id", mode="sma
 ## Rust library usage
 
 Add `csv-sql-inference` to your dependencies; in Rust code the crate is imported as
-`csv_sql_inference`.
+`csv_sql_inference`. The default `cli` feature builds the command-line tool; turn it off to skip
+its dependencies (`anyhow`, `clap`):
+
+```bash
+cargo add csv-sql-inference --no-default-features
+```
 
 ```rust
 use csv_sql_inference::{generate_sql, infer_schema_with, Dialect, InferenceOptions, Mode};

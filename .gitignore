@@ -9,3 +9,5 @@ __pycache__/
 .coverage
 coverage.xml
 htmlcov/
+# Build output; maturin sdist packs this directory into the archive unless it is ignored
+/dist/

@@ -13,6 +13,8 @@
 //! # Ok::<(), csv_sql_inference::Error>(())
 //! ```
 
+#[cfg(feature = "cli")]
+pub mod cli;
 mod error;
 mod inference;
 mod python;
