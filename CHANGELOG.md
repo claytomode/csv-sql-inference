@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 - **Formatted numbers:** values with thousands separators, currency symbols, percent signs or
   parentheses for negatives, such as `1,234`, `$1,234.50`, `(1,234.50)`, `1.234,50 €` and `45%`,
@@ -147,6 +149,7 @@ First release on crates.io and PyPI.
 
 - Initial release.
 
-[Unreleased]: https://github.com/claytomode/csv-sql-inference/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/claytomode/csv-sql-inference/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/claytomode/csv-sql-inference/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/claytomode/csv-sql-inference/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/claytomode/csv-sql-inference/releases/tag/v0.2.0
