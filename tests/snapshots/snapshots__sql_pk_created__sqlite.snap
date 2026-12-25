@@ -20,5 +20,9 @@ CREATE TABLE "every_type" (
   "payload" TEXT NOT NULL,
   "class" TEXT NOT NULL,
   "2024 total" INTEGER,
+  "opens_at" TEXT,
+  "us_date" TEXT NOT NULL,
+  "eu_date" TEXT NOT NULL,
+  "yes_no" INTEGER NOT NULL,
   "EmptyCol" TEXT
 );

@@ -1,4 +1,4 @@
-//! Strict, allocation-free recognizers for ISO-8601 dates and timestamps.
+//! Strict, allocation-free recognizers for dates, times and timestamps.
 //!
 //! Only the exact shapes the inference engine accepts are recognized, and every component is
 //! range-checked (including leap years), so `2023-02-29` or `24:00:00` are rejected.
@@ -26,6 +26,78 @@ pub(crate) fn is_datetime_tz(value: &str) -> bool {
         return false;
     }
     parse_time(&b[11..]).is_some_and(|n| is_offset(&b[11 + n..]))
+}
+
+/// Returns `true` for a time of day: `H:MM` or `HH:MM`, optionally followed by `:SS` and a
+/// fraction of 1 to 9 digits.
+pub(crate) fn is_time(value: &str) -> bool {
+    let b = value.as_bytes();
+    let h_len = if b.get(1) == Some(&b':') { 1 } else { 2 };
+    if b.len() < h_len + 3 || b[h_len] != b':' {
+        return false;
+    }
+    let (Some(h), Some(m)) = (digits(&b[..h_len]), digits(&b[h_len + 1..h_len + 3])) else {
+        return false;
+    };
+    if h > 23 || m > 59 {
+        return false;
+    }
+    match &b[h_len + 3..] {
+        [] => true,
+        [b':', s1, s2, fraction @ ..] => {
+            digits(&[*s1, *s2]).is_some_and(|s| s <= 59)
+                && match fraction {
+                    [] => true,
+                    [b'.', f @ ..] => {
+                        (1..=9).contains(&f.len()) && f.iter().all(u8::is_ascii_digit)
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+/// Which day/month orders a `D/M/YYYY`-style date is valid in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SlashDate {
+    /// Valid as month, day, year (`12/31/2024`).
+    pub(crate) month_first: bool,
+    /// Valid as day, month, year (`31/12/2024`).
+    pub(crate) day_first: bool,
+}
+
+/// Parses a date written as two 1- or 2-digit numbers and a 4-digit year, separated by the same
+/// `/`, `-` or `.` twice (`1/15/2024`, `15.01.2024`), returning the orders it is a real date in.
+pub(crate) fn parse_slash_date(value: &str) -> Option<SlashDate> {
+    let b = value.as_bytes();
+    let first = b.iter().position(|c| !c.is_ascii_digit())?;
+    let sep = b[first];
+    if !(1..=2).contains(&first) || !matches!(sep, b'/' | b'-' | b'.') {
+        return None;
+    }
+    let rest = &b[first + 1..];
+    let second = rest.iter().position(|c| !c.is_ascii_digit())?;
+    if !(1..=2).contains(&second) || rest[second] != sep {
+        return None;
+    }
+    let year_part = &rest[second + 1..];
+    if year_part.len() != 4 {
+        return None;
+    }
+    let (a, m, year) = (
+        digits(&b[..first])?,
+        digits(&rest[..second])?,
+        digits(year_part)?,
+    );
+    let valid = |month: u32, day: u32| {
+        year >= 1 && (1..=12).contains(&month) && day >= 1 && day <= days_in_month(year, month)
+    };
+    let date = SlashDate {
+        month_first: valid(a, m),
+        day_first: valid(m, a),
+    };
+    (date.month_first || date.day_first).then_some(date)
 }
 
 fn is_offset(b: &[u8]) -> bool {
@@ -143,6 +215,63 @@ mod tests {
             "2023-01-01T10:00:00Z ",
         ] {
             assert!(!is_datetime_tz(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn times() {
+        for ok in [
+            "00:00",
+            "9:30",
+            "09:30",
+            "23:59:59",
+            "10:30:00.5",
+            "7:05:09.123456",
+        ] {
+            assert!(is_time(ok), "{ok}");
+        }
+        for bad in [
+            "24:00",
+            "10:60",
+            "10:30:60",
+            "1030",
+            "10:3",
+            ":30",
+            "10:30:",
+            "10:30:00.",
+            "123:00",
+            "10:30 ",
+            "2024-01-01 10:30:00",
+            "",
+        ] {
+            assert!(!is_time(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn slash_dates() {
+        let parse = |v| parse_slash_date(v).map(|d| (d.month_first, d.day_first));
+        assert_eq!(parse("12/31/2024"), Some((true, false)));
+        assert_eq!(parse("31/12/2024"), Some((false, true)));
+        assert_eq!(parse("1/2/2024"), Some((true, true)));
+        assert_eq!(parse("15.01.2024"), Some((false, true)));
+        assert_eq!(parse("01-15-2024"), Some((true, false)));
+        assert_eq!(parse("2/29/2024"), Some((true, false)));
+        for bad in [
+            "2/29/2023",
+            "13/13/2024",
+            "0/1/2024",
+            "1/2/24",
+            "1/2/02024",
+            "1/2-2024",
+            "123/1/2024",
+            "1//2024",
+            "2024-01-15",
+            "1/2/2024 ",
+            "a/b/cdef",
+            "",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
         }
     }
 

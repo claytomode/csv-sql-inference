@@ -47,6 +47,21 @@ const RESERVED_ATTRIBUTES: &[&str] = &[
     "fields",
 ];
 
+/// Names the generated module imports. A field with one of these names would replace it inside
+/// the class body, breaking the annotations of later fields (and its own, since a default is
+/// assigned before the annotation is evaluated).
+const IMPORTED_NAMES: &[&str] = &[
+    "date",
+    "time",
+    "Decimal",
+    "UUID",
+    "AwareDatetime",
+    "NaiveDatetime",
+    "JSON",
+    "Field",
+    "SQLModel",
+];
+
 /// Generates a SQLModel table class for `schema`.
 ///
 /// Column names that are not valid Python identifiers are converted to `snake_case`
@@ -143,8 +158,11 @@ fn imports(schema: &Schema) -> String {
 
     // Standard library, then third-party packages, as isort/ruff order them.
     let mut stdlib = Vec::new();
-    if needs(SqlType::Date) {
-        stdlib.push("from datetime import date");
+    match (needs(SqlType::Date), needs(SqlType::Time)) {
+        (true, true) => stdlib.push("from datetime import date, time"),
+        (true, false) => stdlib.push("from datetime import date"),
+        (false, true) => stdlib.push("from datetime import time"),
+        (false, false) => {}
     }
     if needs_decimal {
         stdlib.push("from decimal import Decimal");
@@ -185,6 +203,7 @@ fn python_type(sql_type: SqlType) -> &'static str {
         SqlType::Decimal { .. } => "Decimal",
         SqlType::Char(_) | SqlType::Varchar(_) => "str",
         SqlType::Date => "date",
+        SqlType::Time => "time",
         SqlType::Datetime => "NaiveDatetime",
         SqlType::DatetimeTz => "AwareDatetime",
         SqlType::Boolean => "bool",
@@ -235,7 +254,10 @@ fn python_identifier(name: &str, index: usize) -> String {
     } else {
         ident.to_owned()
     };
-    if PYTHON_KEYWORDS.contains(&ident.as_str()) || RESERVED_ATTRIBUTES.contains(&ident.as_str()) {
+    if [PYTHON_KEYWORDS, RESERVED_ATTRIBUTES, IMPORTED_NAMES]
+        .iter()
+        .any(|names| names.contains(&ident.as_str()))
+    {
         ident.push('_');
     }
     ident
@@ -322,6 +344,8 @@ mod tests {
                     nullable,
                     null_count: u64::from(nullable),
                     unique: None,
+                    date_format: None,
+                    note: None,
                 })
                 .collect(),
             row_count: 0,
@@ -486,6 +510,8 @@ class SimpleUsers(SQLModel, table=True):
             ("2nd \"value\"", SqlType::Integer, false),
             ("metadata", SqlType::Integer, false),
             ("order_id", SqlType::Integer, false),
+            ("date", SqlType::Date, true),
+            ("time", SqlType::Time, true),
         ]);
         let out = generate_sqlmodel("t", &s, &PkStrategy::None).unwrap();
         assert!(
@@ -501,6 +527,13 @@ class SimpleUsers(SQLModel, table=True):
         assert!(
             out.contains(r#"    order_id_2: int = Field(sa_column_kwargs={"name": "order_id"})"#)
         );
+        // Names of imported types are renamed so they don't shadow them.
+        assert!(out.contains(
+            r#"    date_: date | None = Field(default=None, sa_column_kwargs={"name": "date"})"#
+        ));
+        assert!(out.contains(
+            r#"    time_: time | None = Field(default=None, sa_column_kwargs={"name": "time"})"#
+        ));
     }
 
     #[test]

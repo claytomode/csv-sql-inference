@@ -99,6 +99,7 @@ impl Dialect {
                 | T::Date
                 | T::Datetime
                 | T::DatetimeTz
+                | T::Time
                 | T::Uuid
                 | T::Json,
             ) => "TEXT".into(),
@@ -135,6 +136,10 @@ impl Dialect {
             // MySQL has no offset-aware type: values must be converted to UTC when loading.
             (Self::MySql, T::DatetimeTz) => "DATETIME(6)".into(),
             (Self::SqlServer, T::DatetimeTz) => "DATETIMEOFFSET".into(),
+
+            // Plain TIME drops fractional seconds in MySQL.
+            (Self::MySql, T::Time) => "TIME(6)".into(),
+            (_, T::Time) => "TIME".into(),
 
             (Self::Generic | Self::Postgres, T::Uuid) => "UUID".into(),
             (Self::MySql, T::Uuid) => "CHAR(36)".into(),
@@ -257,6 +262,8 @@ mod tests {
                     nullable,
                     null_count: u64::from(nullable),
                     unique: None,
+                    date_format: None,
+                    note: None,
                 })
                 .collect(),
             row_count: 0,

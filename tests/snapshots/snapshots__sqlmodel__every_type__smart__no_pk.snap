@@ -2,7 +2,7 @@
 source: tests/snapshots.rs
 expression: "generate_sqlmodel(fixture, &schema, &pk).unwrap()"
 ---
-from datetime import date
+from datetime import date, time
 from decimal import Decimal
 from uuid import UUID
 
@@ -30,6 +30,10 @@ class EveryType(SQLModel, table=True):
     payload: dict | list | None = Field(default=None, sa_type=JSON)
     class_: str | None = Field(default=None, max_length=16, sa_column_kwargs={"name": "class"})
     col_2024_total: int | None = Field(default=None, sa_column_kwargs={"name": "2024 total"})
+    opens_at: time | None = Field(default=None)
+    us_date: date | None = Field(default=None)
+    eu_date: date | None = Field(default=None)
+    yes_no: bool | None = Field(default=None)
     empty_col: str | None = Field(default=None, max_length=256, sa_column_kwargs={"name": "EmptyCol"})
 
     # TODO: SQLModel tables require a primary key; mark a field with primary_key=True.

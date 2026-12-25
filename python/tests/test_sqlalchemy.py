@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,6 +16,7 @@ from csv_sql_inference import (
 )
 from csv_sql_inference.sqlalchemy import (
     _datetime,
+    _time,
     load_csv,
     sqlalchemy_type,
     to_table,
@@ -230,3 +231,40 @@ def test_datetime_parser_accepts_what_rust_infers(text: str) -> None:
     kind = infer_schema(f"t\n{text}\n".encode())["t"].kind
     assert kind in ("datetime", "datetime_tz")
     assert (_datetime(text).tzinfo is not None) == (kind == "datetime_tz")
+
+
+def test_loads_times_dates_in_any_order_yes_no_and_null_tokens(
+    tmp_path: Path, engine: sa.Engine
+) -> None:
+    path = tmp_path / "events.csv"
+    path.write_text(
+        "id,us,eu,at,ok,score\n"
+        "1,12/31/2024,31.12.2024,9:30,yes,NULL\n"
+        "2,1/5/2024,5.1.2024,17:45:10.25,No,7\n"
+        "3,2/29/2024,29.2.2024,23:59,y,N/A\n",
+        encoding="utf-8",
+    )
+    table = load_csv(engine, path, "events", primary_key="id")
+    with engine.connect() as conn:
+        rows = conn.execute(sa.select(table).order_by(table.c.id)).mappings().all()
+    assert [r["us"] for r in rows] == [date(2024, 12, 31), date(2024, 1, 5), date(2024, 2, 29)]
+    assert [r["eu"] for r in rows] == [r["us"] for r in rows]
+    assert [r["at"] for r in rows] == [time(9, 30), time(17, 45, 10, 250_000), time(23, 59)]
+    assert [r["ok"] for r in rows] == [True, False, True]
+    assert [r["score"] for r in rows] == [None, 7, None]
+
+
+def test_loading_follows_inference_options(tmp_path: Path, engine: sa.Engine) -> None:
+    path = tmp_path / "opts.csv"
+    path.write_text("d,v\n01/02/2024,NULL\n03/04/2024,x\n", encoding="utf-8")
+    table = load_csv(engine, path, "opts", date_order="dmy", default_null_values=False)
+    with engine.connect() as conn:
+        rows = conn.execute(sa.select(table).order_by(table.c.d)).all()
+    assert [tuple(row) for row in rows] == [(date(2024, 2, 1), "NULL"), (date(2024, 4, 3), "x")]
+
+
+def test_time_parser() -> None:
+    assert _time("7:05") == time(7, 5)
+    assert _time("07:05:09.123456789") == time(7, 5, 9, 123_456)
+    with pytest.raises(ValueError, match="not a time"):
+        _time("7h05")

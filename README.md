@@ -76,17 +76,27 @@ Options:
   -t, --table-name <NAME>        Table name (default: file name without extension)
       --delimiter <CHAR>         Field delimiter; `\t` for tab (default: tab for .tsv, else `,`)
       --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
+      --no-default-nulls         Don't treat NULL, N/A, NaN, ... as NULL; see "Nulls" below
+      --date-order <ORDER>       mdy (default) | dmy: how to read dates like 01/02/2024
       --trim                     Trim whitespace around fields before inference
       --float                    Infer FLOAT instead of exact DECIMAL(p,s) for fractional numbers
       --max-rows <N>             Read only the first N data rows (faster; later rows may not fit)
       --pk-column <COLUMN>       Use an existing column as the primary key (`auto` picks one)
       --pk-create <NAME>         Add an auto-generated integer primary key
   -o, --output <PATH>            Write to a file instead of stdout
+  -q, --quiet                    Don't print notes about unexpected column types
 ```
 
 The tool exits with a non-zero status and prints the reason to stderr when something is wrong:
 the file is missing, the CSV is malformed (the message gives the line), the primary key is
 invalid, and so on.
+
+When a few values keep a column from getting a type, a note on stderr names them, so you can fix
+the data or mark them as null instead of guessing why a column became text:
+
+```text
+note: column "entry_date" is VARCHAR(12): "invalid-date" (row 3) is not a date; the other 3 values are
+```
 
 ### Example
 
@@ -199,14 +209,15 @@ strictest to most general:
 
 | Type          | Matches                                                                   |
 | ------------- | ------------------------------------------------------------------------- |
-| `BOOLEAN`     | `true`, `false`, `t`, `f`, `1`, `0` (case-insensitive)                    |
+| `BOOLEAN`     | `true`, `false`, `t`, `f`, `yes`, `no`, `y`, `n`, `1`, `0` (case-insensitive) |
 | `INTEGER`     | integers that fit in 32 bits                                              |
 | `BIGINT`      | integers that fit in 64 bits                                              |
 | `DECIMAL(p,s)` | numbers in plain decimal notation, up to 38 significant digits; `p` and `s` are the smallest that hold every value exactly |
 | `FLOAT`       | finite numbers in scientific notation, or with over 38 digits (`NaN` and `inf` excluded) |
 | `DATETIME`    | `YYYY-MM-DD HH:MM:SS[.fff]`, with a space or `T` separator                |
 | `TIMESTAMP WITH TIME ZONE` | a `DATETIME` followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`     |
-| `DATE`        | `YYYY-MM-DD`                                                              |
+| `DATE`        | `YYYY-MM-DD`; or month, day and 4-digit year (`12/31/2024`); or day, month and year (`31.12.2024`), separated by `/`, `-` or `.` |
+| `TIME`        | `H:MM` or `HH:MM`, optionally with `:SS[.fff]`                            |
 | `UUID`        | `8-4-4-4-12` hexadecimal UUIDs (case-insensitive)                          |
 | `JSON`        | valid JSON objects or arrays                                               |
 | `CHAR(n)`     | strings that all have exactly `n` characters                              |
@@ -214,8 +225,16 @@ strictest to most general:
 
 Notes:
 
-- **Nulls:** empty fields, plus any `--null` values, are NULL. They don't affect the type but make
-  the column nullable. Columns without nulls are `NOT NULL`.
+- **Nulls:** empty fields, `NULL`, `null`, `Null`, `N/A`, `n/a`, `#N/A`, `NaN` and `nan`, plus any
+  `--null` values, are NULL. They don't affect the type but make the column nullable. Columns
+  without nulls are `NOT NULL`. `NA` and `None` are left out because they are also real values (`NA`
+  is Namibia's country code); add them with `--null NA`. `--no-default-nulls` makes only empty
+  fields and `--null` values NULL.
+- **Date order:** every date in a column must use the same order. When both orders fit every
+  value (`01/02/2024`, `03/04/2024`), dates are read month-first; `--date-order dmy` reads them
+  day-first, and a note says which order was used.
+- **Notes:** when at most three values keep a column from getting a type, and at least twice as
+  many values have it, a note names those values and their rows (counting data rows from 1).
 - **Leading zeros:** values such as `007` or ZIP code `02134` are kept as text, because a numeric
   type would drop the zeros.
 - **Lengths** count characters, not bytes, so `café` is 4.
@@ -264,6 +283,7 @@ CREATE TABLE "products" (
 | `DATE`       | `DATE`       | `DATE`             | `DATE`                  | `TEXT`    | `DATE`                       |
 | `UUID`       | `UUID`       | `UUID`             | `CHAR(36)`              | `TEXT`    | `UNIQUEIDENTIFIER`           |
 | `JSON`       | `JSON`       | `JSONB`            | `JSON`                  | `TEXT`    | `NVARCHAR(MAX)`              |
+| `TIME`       | `TIME`       | `TIME`             | `TIME(6)`               | `TEXT`    | `TIME`                       |
 | `DATETIME`   | `DATETIME`   | `TIMESTAMP`        | `DATETIME(6)`           | `TEXT`    | `DATETIME2`                  |
 | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMP WITH TIME ZONE` | `TIMESTAMPTZ` | `DATETIME(6)`³ | `TEXT` | `DATETIMEOFFSET` |
 | `BOOLEAN`    | `BOOLEAN`    | `BOOLEAN`          | `BOOLEAN`               | `INTEGER` | `BIT`                        |
@@ -303,13 +323,16 @@ print(schema.to_sqlmodel("products", create_primary_key="row_id"))
 - `infer_schema(source, ...)` takes a path (`str` or `pathlib.Path`), `bytes`, or a file opened
   in binary mode. Keyword options mirror the CLI: `delimiter`, `quote`, `trim`, `mode`
   (`"strict"` or `"smart"`), `prefer_float`, `null_values`, `max_rows` and `track_uniqueness`.
+  `default_null_values` (default `True`; the values are in `DEFAULT_NULL_VALUES`) and
+  `date_order` (`"mdy"` or `"dmy"`) match `--no-default-nulls` and `--date-order`.
   Files and `bytes` are read without holding the GIL.
 - `Schema` has `columns`, `row_count`, `sampled` and `suggested_primary_key` (needs
   `track_uniqueness=True`), supports `len()`, iteration and `schema["column"]`, and generates
   code with `to_sql(table, dialect, primary_key=..., create_primary_key=...)` and
   `to_sqlmodel(table, ...)`.
-- `Column` has `name`, `sql_type` (generic SQL), `nullable`, `null_count`, `unique` and
-  `sql_type_for(dialect)`.
+- `Column` has `name`, `sql_type` (generic SQL), `nullable`, `null_count`, `unique`,
+  `sql_type_for(dialect)`, `note` (why the column got an unexpected type, or `None`) and
+  `date_format` (`"iso"`, `"mdy"` or `"dmy"` for date columns).
 - Errors raise `CsvSqlInferenceError` (malformed or empty CSV), its subclass `PrimaryKeyError`,
   `OSError` subclasses such as `FileNotFoundError`, or `ValueError` for invalid options.
 - Fully typed: the package ships type stubs and a `py.typed` marker.
@@ -333,8 +356,9 @@ engine = create_engine("postgresql+psycopg://user:password@localhost/shop")
 table = load_csv(engine, "products.csv", "products", primary_key="id", mode="smart")
 ```
 
-- Values are converted to proper Python objects (`int`, `Decimal`, `date`, time-zone-aware
-  `datetime`, `uuid.UUID`, parsed JSON, ...) with the same rules the inference used.
+- Values are converted to proper Python objects (`int`, `Decimal`, `date`, `time`,
+  time-zone-aware `datetime`, `uuid.UUID`, parsed JSON, ...) with the same rules the inference
+  used, including null values and each column's date order.
 - Timestamps keep microseconds on every database. Offset-aware timestamps keep their instant:
   PostgreSQL and SQL Server store the offset, while MySQL and SQLite store UTC and read it back
   as a UTC-aware `datetime`.

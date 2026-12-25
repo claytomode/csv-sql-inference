@@ -8,13 +8,15 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use csv_sql_inference::{
-    Dialect, InferenceOptions, Mode, PkStrategy, generate_sql_with, generate_sqlmodel,
-    infer_schema_with,
+    DateOrder, Dialect, InferenceOptions, Mode, PkStrategy, Schema, generate_sql_with,
+    generate_sqlmodel, infer_schema_with,
 };
 
 /// Infer SQL column types from a CSV file and print a CREATE TABLE statement or SQLModel class.
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
+// Command-line flags are naturally booleans.
+#[allow(clippy::struct_excessive_bools)]
 struct Cli {
     /// Path to the CSV file, or `-` to read from standard input.
     file: PathBuf,
@@ -40,9 +42,24 @@ struct Cli {
     #[arg(long, value_parser = parse_delimiter)]
     delimiter: Option<u8>,
 
-    /// Treat this value as NULL, in addition to empty fields. May be repeated.
+    /// Treat this value as NULL, in addition to empty fields and the default null values.
+    /// May be repeated.
     #[arg(long = "null", value_name = "VALUE")]
     null_values: Vec<String>,
+
+    /// Don't treat NULL, null, Null, N/A, n/a, #N/A, NaN and nan as NULL; only empty fields
+    /// and `--null` values are.
+    #[arg(long)]
+    no_default_nulls: bool,
+
+    /// Order of the day and month in dates such as 01/02/2024 when every date in a column could
+    /// be read either way.
+    #[arg(long, value_enum, default_value_t = DateOrderArg::Mdy)]
+    date_order: DateOrderArg,
+
+    /// Don't print notes explaining unexpected column types.
+    #[arg(short, long)]
+    quiet: bool,
 
     /// Trim leading and trailing whitespace from fields before inference.
     #[arg(long)]
@@ -101,6 +118,23 @@ impl From<ModeArg> for Mode {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum DateOrderArg {
+    /// Month first (12/31/2024).
+    Mdy,
+    /// Day first (31/12/2024).
+    Dmy,
+}
+
+impl From<DateOrderArg> for DateOrder {
+    fn from(arg: DateOrderArg) -> Self {
+        match arg {
+            DateOrderArg::Mdy => Self::MonthFirst,
+            DateOrderArg::Dmy => Self::DayFirst,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum DialectArg {
     Generic,
     Postgres,
@@ -135,6 +169,26 @@ fn is_stdin(path: &Path) -> bool {
     path.as_os_str() == "-"
 }
 
+/// Prints notes about unexpected column types (unless `quiet`) and about sampling to stderr.
+fn print_notes(schema: &Schema, quiet: bool) {
+    if !quiet {
+        for column in &schema.columns {
+            if let Some(note) = &column.note {
+                eprintln!(
+                    "note: column {:?} is {}: {note}",
+                    column.name, column.sql_type
+                );
+            }
+        }
+    }
+    if schema.sampled {
+        eprintln!(
+            "note: inferred from the first {} rows only; later rows may not fit (try --mode smart)",
+            schema.row_count
+        );
+    }
+}
+
 fn run(cli: Cli) -> Result<()> {
     let format = if cli.python {
         Format::Python
@@ -152,6 +206,8 @@ fn run(cli: Cli) -> Result<()> {
         .with_mode(cli.mode.into())
         .with_prefer_float(cli.float)
         .with_null_values(cli.null_values)
+        .with_default_null_values(!cli.no_default_nulls)
+        .with_date_order(cli.date_order.into())
         .with_max_rows(cli.max_rows)
         // Uniqueness is only needed to pick a key (`--pk-column auto`) or to suggest one in the
         // Python output's TODO comment.
@@ -173,12 +229,7 @@ fn run(cli: Cli) -> Result<()> {
     };
     let schema = infer_schema_with(BufReader::with_capacity(1 << 16, input), &options)
         .with_context(|| format!("failed to infer schema from {source}"))?;
-    if schema.sampled {
-        eprintln!(
-            "note: inferred from the first {} rows only; later rows may not fit (try --mode smart)",
-            schema.row_count
-        );
-    }
+    print_notes(&schema, cli.quiet);
 
     let table_name = match cli.table_name {
         Some(name) => name,
@@ -255,6 +306,14 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn help_lists_the_default_null_values() {
+        let help = Cli::command().render_long_help().to_string();
+        for value in csv_sql_inference::DEFAULT_NULL_VALUES {
+            assert!(help.contains(value), "--help does not mention {value}");
+        }
     }
 
     #[test]

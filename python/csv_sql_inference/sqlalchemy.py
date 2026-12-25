@@ -22,7 +22,7 @@ import os
 import re
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -36,7 +36,14 @@ except ImportError as _err:  # pragma: no cover - exercised only without the ext
 
 from sqlalchemy.dialects import mssql, mysql
 
-from ._core import Column, CsvSqlInferenceError, PrimaryKeyError, Schema, infer_schema
+from ._core import (
+    DEFAULT_NULL_VALUES,
+    Column,
+    CsvSqlInferenceError,
+    PrimaryKeyError,
+    Schema,
+    infer_schema,
+)
 
 __all__ = ["load_csv", "sqlalchemy_type", "to_table"]
 
@@ -44,7 +51,10 @@ _DATETIME = re.compile(
     r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?"
     r"(?:([Zz])|([+-])(\d{2})(?::?(\d{2}))?)?"
 )
-_TRUE = frozenset({"true", "t", "1"})
+_TIME = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?")
+_DAY_MONTH_YEAR = re.compile(r"(\d{1,2})([/.-])(\d{1,2})\2(\d{4})")
+_TRUE = frozenset({"true", "t", "yes", "y", "1"})
+_FALSE = frozenset({"false", "f", "no", "n", "0"})
 
 
 def sqlalchemy_type(column: Column) -> sa.types.TypeEngine[Any]:
@@ -70,6 +80,8 @@ def sqlalchemy_type(column: Column) -> sa.types.TypeEngine[Any]:
             return _Timestamp(timezone=False)
         case "datetime_tz":
             return _Timestamp(timezone=True)
+        case "time":
+            return _Time()
         case "uuid":
             return sa.Uuid()
         case "json":
@@ -125,6 +137,32 @@ class _Timestamp(sa.types.TypeDecorator[datetime]):
             and not _stores_offsets(dialect)
         ):
             return value.replace(tzinfo=timezone.utc)
+        return value
+
+
+class _Time(sa.types.TypeDecorator[time]):
+    """A time of day that keeps microseconds on every database.
+
+    Plain ``TIME`` drops fractional seconds on MySQL, so it gets ``TIME(6)``. The ``pymssql``
+    driver is sent ISO 8601 text, as for timestamps, and drivers that return text get it parsed.
+    """
+
+    impl = sa.Time
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: sa.Dialect) -> sa.types.TypeEngine[Any]:
+        if dialect.name in ("mysql", "mariadb"):
+            return dialect.type_descriptor(mysql.TIME(fsp=6))
+        return dialect.type_descriptor(sa.Time())
+
+    def process_bind_param(self, value: time | None, dialect: sa.Dialect) -> Any:
+        if value is not None and dialect.driver == "pymssql":
+            return value.isoformat()
+        return value
+
+    def process_result_value(self, value: time | str | None, dialect: sa.Dialect) -> time | None:
+        if isinstance(value, str):
+            return _time(value)
         return value
 
 
@@ -188,6 +226,8 @@ def load_csv(
     mode: str = "strict",
     prefer_float: bool = False,
     null_values: Sequence[str] | None = None,
+    default_null_values: bool = True,
+    date_order: Literal["mdy", "dmy"] = "mdy",
 ) -> sa.Table:
     """Infers a schema from a CSV file, creates the table and inserts every row.
 
@@ -201,6 +241,10 @@ def load_csv(
 
     Returns the table as inferred from the CSV. When appending, rows are inserted by column
     name into the existing table, which must have every column the CSV has.
+
+    Values are read as inference read them: empty fields, ``null_values`` and, unless
+    ``default_null_values=False``, ``DEFAULT_NULL_VALUES`` are ``NULL``; dates follow each
+    column's ``date_format``.
     """
     if if_exists not in ("fail", "append", "replace"):
         raise ValueError(f"if_exists must be 'fail', 'append' or 'replace', not {if_exists!r}")
@@ -215,7 +259,11 @@ def load_csv(
         mode=mode,
         prefer_float=prefer_float,
         null_values=list(nulls),
+        default_null_values=default_null_values,
+        date_order=date_order,
     )
+    if default_null_values:
+        nulls |= frozenset(DEFAULT_NULL_VALUES)
     table = to_table(
         schema,
         table_name,
@@ -321,7 +369,9 @@ def _converter(column: Column) -> Callable[[str], Any]:
         case "decimal":
             return _decimal
         case "date":
-            return date.fromisoformat
+            return _date_parser(column.date_format)
+        case "time":
+            return _time
         case "boolean":
             return _boolean
         case "datetime" | "datetime_tz":
@@ -344,9 +394,36 @@ def _boolean(value: str) -> bool:
     lowered = value.lower()
     if lowered in _TRUE:
         return True
-    if lowered in ("false", "f", "0"):
+    if lowered in _FALSE:
         return False
     raise ValueError("not a boolean")
+
+
+def _date_parser(date_format: str | None) -> Callable[[str], date]:
+    """Returns a parser for dates written the way ``Column.date_format`` says."""
+    if date_format in (None, "iso"):
+        return date.fromisoformat
+    month_first = date_format == "mdy"
+
+    def parse(value: str) -> date:
+        match = _DAY_MONTH_YEAR.fullmatch(value)
+        if match is None:
+            raise ValueError("not a date")
+        first, _, second, year = match.groups()
+        month, day = (first, second) if month_first else (second, first)
+        return date(int(year), int(month), int(day))
+
+    return parse
+
+
+def _time(value: str) -> time:
+    """Parses ``H:MM`` or ``HH:MM``, optionally with ``:SS`` and 1 to 9 fractional digits."""
+    match = _TIME.fullmatch(value)
+    if match is None:
+        raise ValueError("not a time")
+    hour, minute, second, fraction = match.groups()
+    micros = int((fraction or "0")[:6].ljust(6, "0"))
+    return time(int(hour), int(minute), int(second or 0), micros)
 
 
 def _datetime(value: str) -> datetime:

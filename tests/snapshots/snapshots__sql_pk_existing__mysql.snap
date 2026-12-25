@@ -19,6 +19,10 @@ CREATE TABLE `every_type` (
   `payload` JSON NOT NULL,
   `class` CHAR(1) NOT NULL,
   `2024 total` INT,
+  `opens_at` TIME(6),
+  `us_date` DATE NOT NULL,
+  `eu_date` DATE NOT NULL,
+  `yes_no` BOOLEAN NOT NULL,
   `EmptyCol` VARCHAR(1),
   PRIMARY KEY (`id`)
 );
