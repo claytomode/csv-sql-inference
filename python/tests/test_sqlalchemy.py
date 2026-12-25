@@ -260,7 +260,7 @@ def test_loading_follows_inference_options(tmp_path: Path, engine: sa.Engine) ->
     table = load_csv(engine, path, "opts", date_order="dmy", default_null_values=False)
     with engine.connect() as conn:
         rows = conn.execute(sa.select(table).order_by(table.c.d)).all()
-    assert rows == [(date(2024, 2, 1), "NULL"), (date(2024, 4, 3), "x")]
+    assert [tuple(row) for row in rows] == [(date(2024, 2, 1), "NULL"), (date(2024, 4, 3), "x")]
 
 
 def test_time_parser() -> None:
