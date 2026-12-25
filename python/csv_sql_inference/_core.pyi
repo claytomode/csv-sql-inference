@@ -9,6 +9,7 @@ DEFAULT_NULL_VALUES: list[str]
 _Dialect: TypeAlias = Literal["generic", "postgres", "mysql", "sqlite", "sqlserver"]
 _Mode: TypeAlias = Literal["strict", "smart"]
 _DateOrder: TypeAlias = Literal["mdy", "dmy"]
+_DecimalMark: TypeAlias = Literal[".", ","]
 _Kind: TypeAlias = Literal[
     "integer",
     "bigint",
@@ -53,6 +54,8 @@ class Column:
     def unique(self) -> bool | None: ...
     @property
     def date_format(self) -> Literal["iso", "mdy", "dmy"] | None: ...
+    @property
+    def decimal_mark(self) -> _DecimalMark | None: ...
     @property
     def note(self) -> str | None: ...
     def sql_type_for(self, dialect: _Dialect | str) -> str: ...
@@ -99,6 +102,8 @@ def infer_schema(
     null_values: Sequence[str] | None = None,
     default_null_values: bool = True,
     date_order: _DateOrder | str = "mdy",
+    decimal_mark: _DecimalMark | str = ".",
+    name_hints: bool = True,
     max_rows: int | None = None,
     track_uniqueness: bool = False,
 ) -> Schema: ...

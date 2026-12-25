@@ -53,6 +53,8 @@ _DATETIME = re.compile(
 )
 _TIME = re.compile(r"(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?")
 _DAY_MONTH_YEAR = re.compile(r"(\d{1,2})([/.-])(\d{1,2})\2(\d{4})")
+_GROUP_SEPARATORS = frozenset({",", ".", "'", "\u00a0", "\u202f"})
+_NUMBER_DECORATIONS = frozenset({"$", "€", "£", "¥", "₹", "%", "+", " ", "\u00a0", "\u202f"})
 _TRUE = frozenset({"true", "t", "yes", "y", "1"})
 _FALSE = frozenset({"false", "f", "no", "n", "0"})
 
@@ -228,6 +230,8 @@ def load_csv(
     null_values: Sequence[str] | None = None,
     default_null_values: bool = True,
     date_order: Literal["mdy", "dmy"] = "mdy",
+    decimal_mark: Literal[".", ","] = ".",
+    name_hints: bool = True,
 ) -> sa.Table:
     """Infers a schema from a CSV file, creates the table and inserts every row.
 
@@ -244,7 +248,8 @@ def load_csv(
 
     Values are read as inference read them: empty fields, ``null_values`` and, unless
     ``default_null_values=False``, ``DEFAULT_NULL_VALUES`` are ``NULL``; dates follow each
-    column's ``date_format``.
+    column's ``date_format``; and formatted numbers such as ``$1,234.50`` or ``45%`` lose their
+    symbols and separators (``45%`` is stored as 45) following each column's ``decimal_mark``.
     """
     if if_exists not in ("fail", "append", "replace"):
         raise ValueError(f"if_exists must be 'fail', 'append' or 'replace', not {if_exists!r}")
@@ -261,6 +266,8 @@ def load_csv(
         null_values=list(nulls),
         default_null_values=default_null_values,
         date_order=date_order,
+        decimal_mark=decimal_mark,
+        name_hints=name_hints,
     )
     if default_null_values:
         nulls |= frozenset(DEFAULT_NULL_VALUES)
@@ -361,6 +368,14 @@ def _read_rows(
 
 
 def _converter(column: Column) -> Callable[[str], Any]:
+    convert = _plain_converter(column)
+    if column.decimal_mark is None:
+        return convert
+    unformat = _unformatter(column.decimal_mark)
+    return lambda value: convert(unformat(value))
+
+
+def _plain_converter(column: Column) -> Callable[[str], Any]:
     match column.kind:
         case "integer" | "bigint":
             return int
@@ -381,6 +396,33 @@ def _converter(column: Column) -> Callable[[str], Any]:
         case "json":
             return json.loads
     return str
+
+
+def _unformatter(decimal_mark: str) -> Callable[[str], str]:
+    """Returns a function turning ``$1,234.50``, ``(1.234,50 €)`` or ``45%`` into plain
+    numbers (``1234.50``, ``-1234.50``, ``45``), for columns whose ``decimal_mark`` is set."""
+    separators = _GROUP_SEPARATORS - {decimal_mark}
+
+    def unformat(value: str) -> str:
+        text = value
+        negative = len(text) > 2 and text[0] == "(" and text[-1] == ")"
+        if negative:
+            text = text[1:-1]
+        digits = []
+        for ch in text:
+            if "0" <= ch <= "9":
+                digits.append(ch)
+            elif ch == decimal_mark:
+                digits.append(".")
+            elif ch == "-" and not digits:
+                negative = not negative
+            elif ch not in separators and ch not in _NUMBER_DECORATIONS:
+                raise ValueError("not a number")
+        if not digits:
+            raise ValueError("not a number")
+        return ("-" if negative else "") + "".join(digits)
+
+    return unformat
 
 
 def _decimal(value: str) -> Decimal:

@@ -91,13 +91,15 @@ Options:
       --null <VALUE>             Extra value to treat as NULL; repeatable (empty is always NULL)
       --no-default-nulls         Don't treat NULL, N/A, NaN, ... as NULL; see "Nulls" below
       --date-order <ORDER>       mdy (default) | dmy: how to read dates like 01/02/2024
+      --decimal-comma            Read numbers like 1,234 as 1.234 when every number fits both
+      --no-name-hints            Don't keep zip, phone, ... columns as text; see "Name hints"
       --trim                     Trim whitespace around fields before inference
       --float                    Infer FLOAT instead of exact DECIMAL(p,s) for fractional numbers
       --max-rows <N>             Read only the first N data rows (faster; later rows may not fit)
       --pk-column <COLUMN>       Use an existing column as the primary key (`auto` picks one)
       --pk-create <NAME>         Add an auto-generated integer primary key
   -o, --output <PATH>            Write to a file instead of stdout
-  -q, --quiet                    Don't print notes about unexpected column types
+  -q, --quiet                    Don't print notes (unexpected types, sampling, picked key)
 ```
 
 The tool exits with a non-zero status and prints the reason to stderr when something is wrong:
@@ -253,6 +255,7 @@ strictest to most general:
 | `BIGINT`      | integers that fit in 64 bits                                              |
 | `DECIMAL(p,s)` | numbers in plain decimal notation, up to 38 significant digits; `p` and `s` are the smallest that hold every value exactly |
 | `FLOAT`       | finite numbers in scientific notation, or with over 38 digits (`NaN` and `inf` excluded) |
+| formatted numbers | `1,234`, `$1,234.50`, `(1,234.50)`, `1.234,50 €`, `45%`: `INTEGER` or `BIGINT` for whole numbers without a symbol, otherwise `DECIMAL(p,s)`; see "Formatted numbers" below |
 | `DATETIME`    | `YYYY-MM-DD HH:MM:SS[.fff]`, with a space or `T` separator                |
 | `TIMESTAMP WITH TIME ZONE` | a `DATETIME` followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`     |
 | `DATE`        | `YYYY-MM-DD`; or month, day and 4-digit year (`12/31/2024`); or day, month and year (`31.12.2024`), separated by `/`, `-` or `.` |
@@ -272,6 +275,20 @@ Notes:
 - **Date order:** every date in a column must use the same order. When both orders fit every
   value (`01/02/2024`, `03/04/2024`), dates are read month-first; `--date-order dmy` reads them
   day-first, and a note says which order was used.
+- **Formatted numbers:** digits may be grouped in threes by `,` (or `.` with a decimal comma),
+  `'` or a no-break space, with an optional currency symbol (`$`, `€`, `£`, `¥`, `₹`) before or
+  after, or `%` after. Negative numbers have a `-` or parentheses. A column may mix plain and
+  formatted numbers, but not two currencies, or currencies and percentages; a note says so when
+  that makes a column text. Percentages are stored as written: `45%` is 45. When every number
+  could have either decimal mark (`1,234`, `5,678`), it is read with a decimal point and a note
+  says so; `--decimal-comma` reads it with a decimal comma. Numbers that fit only one mark, such
+  as `1.234,50`, are read that way regardless. Loaders must remove the symbols and separators;
+  the SQLAlchemy loader does, and `Column::decimal_mark` says which mark a column uses.
+- **Name hints:** columns whose names suggest codes rather than quantities are kept as text even
+  when every value is a number: names containing `zip`, `postcode`, `postal`, `phone`, `fax`,
+  `ssn`, `isbn`, `ean`, `upc`, `barcode` or `iban` (as a word, so `shipping_zip` and `PhoneNumber`
+  count but `zipped` does not), and names that are just `tel`, `mobile` or `cell`, optionally
+  followed by `number` or `no`. A note says why. `--no-name-hints` turns this off.
 - **Notes:** when at most three values keep a column from getting a type, and at least twice as
   many values have it, a note names those values and their rows (counting data rows from 1).
 - **Leading zeros:** values such as `007` or ZIP code `02134` are kept as text, because a numeric
@@ -363,15 +380,18 @@ print(schema.to_sqlmodel("products", create_primary_key="row_id"))
   in binary mode. Keyword options mirror the CLI: `delimiter`, `quote`, `trim`, `mode`
   (`"strict"` or `"smart"`), `prefer_float`, `null_values`, `max_rows` and `track_uniqueness`.
   `default_null_values` (default `True`; the values are in `DEFAULT_NULL_VALUES`) and
-  `date_order` (`"mdy"` or `"dmy"`) match `--no-default-nulls` and `--date-order`.
+  `date_order` (`"mdy"` or `"dmy"`) match `--no-default-nulls` and `--date-order`;
+  `decimal_mark` (`"."` or `","`) and `name_hints` (default `True`) match `--decimal-comma`
+  and `--no-name-hints`.
   Files and `bytes` are read without holding the GIL.
 - `Schema` has `columns`, `row_count`, `sampled` and `suggested_primary_key` (needs
   `track_uniqueness=True`), supports `len()`, iteration and `schema["column"]`, and generates
   code with `to_sql(table, dialect, primary_key=..., create_primary_key=...)` and
   `to_sqlmodel(table, ...)`.
 - `Column` has `name`, `sql_type` (generic SQL), `nullable`, `null_count`, `unique`,
-  `sql_type_for(dialect)`, `note` (why the column got an unexpected type, or `None`) and
-  `date_format` (`"iso"`, `"mdy"` or `"dmy"` for date columns).
+  `sql_type_for(dialect)`, `note` (why the column got an unexpected type, or `None`),
+  `date_format` (`"iso"`, `"mdy"` or `"dmy"` for date columns) and `decimal_mark` (`"."` or
+  `","` for columns of formatted numbers such as `$1,234.50`, else `None`).
 - Errors raise `CsvSqlInferenceError` (malformed or empty CSV), its subclass `PrimaryKeyError`,
   `OSError` subclasses such as `FileNotFoundError`, or `ValueError` for invalid options.
 - Fully typed: the package ships type stubs and a `py.typed` marker.
@@ -397,7 +417,8 @@ table = load_csv(engine, "products.csv", "products", primary_key="id", mode="sma
 
 - Values are converted to proper Python objects (`int`, `Decimal`, `date`, `time`,
   time-zone-aware `datetime`, `uuid.UUID`, parsed JSON, ...) with the same rules the inference
-  used, including null values and each column's date order.
+  used, including null values, each column's date order, and formatted numbers (`$1,234.50`
+  is stored as 1234.50, `(5.00)` as -5.00 and `45%` as 45).
 - Timestamps keep microseconds on every database. Offset-aware timestamps keep their instant:
   PostgreSQL and SQL Server store the offset, while MySQL and SQLite store UTC and read it back
   as a UTC-aware `datetime`.

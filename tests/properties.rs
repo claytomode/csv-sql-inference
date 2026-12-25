@@ -1,8 +1,8 @@
 //! Property-based tests: invariants that must hold for any input, not just hand-picked examples.
 
 use csv_sql_inference::{
-    ColumnInferrer, Dialect, InferenceOptions, Mode, PkStrategy, SqlType, generate_sql,
-    generate_sqlmodel, infer_schema_with,
+    ColumnInferrer, DecimalMark, Dialect, InferenceOptions, Mode, PkStrategy, SqlType,
+    generate_sql, generate_sqlmodel, infer_schema_with,
 };
 use proptest::prelude::*;
 
@@ -67,7 +67,61 @@ fn value() -> impl Strategy<Value = String> {
             .prop_map(|(a, b, y, sep)| format!("{a}{sep}{b}{sep}{y}")),
         "[0-9]{1,6}",
         "\\PC{1,12}",
+        formatted_number(),
     ]
+}
+
+/// Numbers written for people: grouped digits, either decimal mark, currency symbols, percent
+/// signs and accounting-style negatives, such as `$1,234.50`, `(1.234,5 €)` or `-45%`.
+fn formatted_number() -> impl Strategy<Value = String> {
+    (
+        0u64..100_000_000_000,
+        prop::option::of(0u32..1000),
+        any::<bool>(),
+        prop_oneof![Just(""), Just("$"), Just(" €"), Just("%"), Just("£ ")],
+        prop_oneof![Just(""), Just("-"), Just("()")],
+    )
+        .prop_map(|(whole, fraction, comma, decoration, sign)| {
+            let (group, mark) = if comma { ('.', ',') } else { (',', '.') };
+            let digits = whole.to_string();
+            let mut grouped = String::new();
+            for (i, d) in digits.chars().enumerate() {
+                if i > 0 && (digits.len() - i) % 3 == 0 {
+                    grouped.push(group);
+                }
+                grouped.push(d);
+            }
+            if let Some(f) = fraction {
+                grouped.push(mark);
+                grouped.push_str(&f.to_string());
+            }
+            let number = match decoration {
+                "$" | "£ " => format!("{decoration}{grouped}"),
+                _ => format!("{grouped}{decoration}"),
+            };
+            match sign {
+                "-" => format!("-{number}"),
+                "()" => format!("({number})"),
+                _ => number,
+            }
+        })
+}
+
+/// A formatted number as plain digits with a `.` decimal point, as a loader stores it.
+fn unformat(value: &str, mark: DecimalMark) -> String {
+    let negative = value.starts_with('(') || value.contains('-');
+    let mut plain: String = value
+        .chars()
+        .filter_map(|c| match c {
+            '0'..='9' => Some(c),
+            c if c == mark.as_char() => Some('.'),
+            _ => None,
+        })
+        .collect();
+    if negative {
+        plain.insert(0, '-');
+    }
+    plain
 }
 
 /// A column of values; `None` is a null.
@@ -124,6 +178,10 @@ proptest! {
         for mode in [Mode::Strict, Mode::Smart] {
             let inferred = inferrer.finish_with(mode);
             for value in values.iter().flatten() {
+                let value = &match inferred.decimal_mark {
+                    Some(mark) => unformat(value, mark),
+                    None => value.clone(),
+                };
                 prop_assert!(
                     accepts(inferred.sql_type, value),
                     "{mode:?}: {:?} rejects {value:?}", inferred.sql_type
@@ -175,6 +233,38 @@ proptest! {
         let mut sorted = values.clone();
         sorted.sort();
         prop_assert_eq!(observe_all(&values).finish(), observe_all(&sorted).finish());
+    }
+
+    /// Columns made only of formatted numbers: the type stores every value once unformatted,
+    /// and neither splitting nor reordering the rows changes the result or its explanation.
+    #[test]
+    fn formatted_columns(
+        values in prop::collection::vec(prop::option::weighted(0.9, formatted_number()), 0..40)
+            .prop_shuffle(),
+        split in any::<prop::sample::Index>(),
+    ) {
+        let whole = observe_all(&values);
+        for mode in [Mode::Strict, Mode::Smart] {
+            let inferred = whole.finish_with(mode);
+            for value in values.iter().flatten() {
+                let plain = match inferred.decimal_mark {
+                    Some(mark) => unformat(value, mark),
+                    None => value.clone(),
+                };
+                prop_assert!(
+                    accepts(inferred.sql_type, &plain),
+                    "{mode:?}: {:?} rejects {value:?} ({plain:?})", inferred.sql_type
+                );
+            }
+        }
+        let at = split.index(values.len() + 1);
+        let merged = observe_all(&values[at..]).merge(&observe_all(&values[..at]));
+        prop_assert_eq!(&merged, &whole);
+        let mut sorted = values.clone();
+        sorted.sort();
+        let reordered = observe_all(&sorted);
+        prop_assert_eq!(reordered.finish(), whole.finish());
+        prop_assert_eq!(reordered.explain(), whole.explain());
     }
 
     /// Smart mode only ever widens: it accepts everything strict mode accepts.

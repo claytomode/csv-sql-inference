@@ -17,6 +17,7 @@ from csv_sql_inference import (
 from csv_sql_inference.sqlalchemy import (
     _datetime,
     _time,
+    _unformatter,
     load_csv,
     sqlalchemy_type,
     to_table,
@@ -261,6 +262,34 @@ def test_loading_follows_inference_options(tmp_path: Path, engine: sa.Engine) ->
     with engine.connect() as conn:
         rows = conn.execute(sa.select(table).order_by(table.c.d)).all()
     assert [tuple(row) for row in rows] == [(date(2024, 2, 1), "NULL"), (date(2024, 4, 3), "x")]
+
+
+def test_loads_formatted_numbers(tmp_path: Path, engine: sa.Engine) -> None:
+    path = tmp_path / "money.csv"
+    path.write_text(
+        "id,usd,eur,share,people,zip\n"
+        '1,"$1,234.50","1.234,50 €",45%,"1,234,567",02134\n'
+        '2,($9.99),"-9,99\u00a0€",-3.5 %,12,10001\n'
+        '3,$-0.50,"12.000,00 €",0%,NULL,94105\n',
+        encoding="utf-8",
+    )
+    table = load_csv(engine, path, "money", primary_key="id")
+    with engine.connect() as conn:
+        rows = conn.execute(sa.select(table).order_by(table.c.id)).all()
+    assert [tuple(row) for row in rows] == [
+        (1, Decimal("1234.50"), Decimal("1234.50"), Decimal("45.0"), 1234567, "02134"),
+        (2, Decimal("-9.99"), Decimal("-9.99"), Decimal("-3.5"), 12, "10001"),
+        (3, Decimal("-0.50"), Decimal("12000.00"), Decimal("0.0"), None, "94105"),
+    ]
+
+
+def test_unformatter_rejects_what_is_not_a_number() -> None:
+    unformat = _unformatter(".")
+    assert unformat("(1,234.5)") == "-1234.5"
+    assert unformat("£ 12") == "12"
+    for text in ["abc", "$", "1-2", "12 kg"]:
+        with pytest.raises(ValueError, match="not a number"):
+            unformat(text)
 
 
 def test_time_parser() -> None:

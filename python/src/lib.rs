@@ -8,8 +8,9 @@ use std::io::{self, BufReader, Read};
 use std::path::PathBuf;
 
 use csv_sql_inference::{
-    self as core, DEFAULT_NULL_VALUES, DateFormat, DateOrder, Dialect, Error, InferenceOptions,
-    Mode, PkStrategy, SqlType, generate_sql_with, generate_sqlmodel, infer_schema_with,
+    self as core, DEFAULT_NULL_VALUES, DateFormat, DateOrder, DecimalMark, Dialect, Error,
+    InferenceOptions, Mode, PkStrategy, SqlType, generate_sql_with, generate_sqlmodel,
+    infer_schema_with,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyKeyError, PyTypeError, PyValueError};
@@ -139,6 +140,19 @@ impl Column {
             DateFormat::MonthFirst => "mdy",
             DateFormat::DayFirst => "dmy",
             // `DateFormat` is non-exhaustive; a new format needs a name here before release.
+            _ => "unknown",
+        })
+    }
+
+    /// For a numeric column whose values have thousands separators, a currency symbol or a
+    /// percent sign (`$1,234.50`, `1.234,50 €`, `45%`), their decimal mark: `"."` or `","`;
+    /// otherwise `None`.
+    #[getter]
+    fn decimal_mark(&self) -> Option<&'static str> {
+        self.inner.decimal_mark.map(|m| match m {
+            DecimalMark::Point => ".",
+            DecimalMark::Comma => ",",
+            // `DecimalMark` is non-exhaustive; a new mark needs a name here before release.
             _ => "unknown",
         })
     }
@@ -295,6 +309,16 @@ fn parse_date_order(name: &str) -> PyResult<DateOrder> {
     }
 }
 
+fn parse_decimal_mark(mark: &str) -> PyResult<DecimalMark> {
+    match mark {
+        "." => Ok(DecimalMark::Point),
+        "," => Ok(DecimalMark::Comma),
+        _ => Err(PyValueError::new_err(format!(
+            "unknown decimal mark {mark:?}; expected \".\" or \",\""
+        ))),
+    }
+}
+
 fn pk_strategy(primary_key: Option<String>, create: Option<String>) -> PyResult<PkStrategy> {
     match (primary_key, create) {
         (Some(_), Some(_)) => Err(PyValueError::new_err(
@@ -363,6 +387,8 @@ impl Read for PyFileReader<'_> {
     null_values = None,
     default_null_values = true,
     date_order = "mdy",
+    decimal_mark = ".",
+    name_hints = true,
     max_rows = None,
     track_uniqueness = false,
 ))]
@@ -379,6 +405,8 @@ fn infer_schema(
     null_values: Option<Vec<String>>,
     default_null_values: bool,
     date_order: &str,
+    decimal_mark: &str,
+    name_hints: bool,
     max_rows: Option<u64>,
     track_uniqueness: bool,
 ) -> PyResult<Schema> {
@@ -391,6 +419,8 @@ fn infer_schema(
         .with_null_values(null_values.unwrap_or_default())
         .with_default_null_values(default_null_values)
         .with_date_order(parse_date_order(date_order)?)
+        .with_decimal_mark(parse_decimal_mark(decimal_mark)?)
+        .with_name_hints(name_hints)
         .with_max_rows(max_rows)
         .with_track_uniqueness(track_uniqueness);
 

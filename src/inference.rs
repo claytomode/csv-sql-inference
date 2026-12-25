@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use crate::number::{DecimalMark, Decoration, parse_formatted, parse_plain};
 use crate::temporal::{is_date, is_datetime, is_datetime_tz, is_time, parse_slash_date};
 
 const BOOLEAN_LITERALS: &[&str] = &["true", "false", "t", "f", "yes", "no", "y", "n", "1", "0"];
@@ -113,10 +114,15 @@ impl Candidates {
     const TIME: u16 = 1 << 9;
     const DATE_MONTH_FIRST: u16 = 1 << 10;
     const DATE_DAY_FIRST: u16 = 1 << 11;
-    const COUNT: usize = 12;
+    /// A formatted number (`1,234.50`, `$5`, `45%`) with a decimal point.
+    const FORMATTED_POINT: u16 = 1 << 12;
+    /// A formatted number (`1.234,50`, `5 €`, `45%`) with a decimal comma.
+    const FORMATTED_COMMA: u16 = 1 << 13;
+    const COUNT: usize = 14;
     const ALL: Self = Self((1 << Self::COUNT) - 1);
     const NUMERIC: u16 = Self::INTEGER | Self::BIGINT | Self::FLOAT;
     const SLASH_DATE: u16 = Self::DATE_MONTH_FIRST | Self::DATE_DAY_FIRST;
+    const FORMATTED: u16 = Self::FORMATTED_POINT | Self::FORMATTED_COMMA;
 
     fn has(self, flag: u16) -> bool {
         self.0 & flag != 0
@@ -137,6 +143,8 @@ const TYPE_NAMES: [(u16, &str, &str); Candidates::COUNT] = [
     (Candidates::INTEGER, "an integer", "integers"),
     (Candidates::BIGINT, "an integer", "integers"),
     (Candidates::FLOAT, "a number", "numbers"),
+    (Candidates::FORMATTED_POINT, "a number", "numbers"),
+    (Candidates::FORMATTED_COMMA, "a number", "numbers"),
     (Candidates::DATETIME, "a timestamp", "timestamps"),
     (
         Candidates::DATETIME_TZ,
@@ -222,6 +230,10 @@ pub struct InferredType {
     pub nullable: bool,
     /// For a [`SqlType::Date`] column, how its values are written; `None` for other types.
     pub date_format: Option<DateFormat>,
+    /// For a numeric column whose values are formatted for people, with thousands separators,
+    /// a currency symbol or a percent sign (`1,234.50`, `$5`, `1.234,50 €`, `45%`), the decimal
+    /// mark they use; `None` for plain numbers and other types.
+    pub decimal_mark: Option<DecimalMark>,
 }
 
 /// Streaming type inference for a single column.
@@ -236,17 +248,24 @@ pub struct InferredType {
 ///    in 38 significant digits. `p` and `s` are the smallest precision and scale that hold every
 ///    value exactly.
 /// 5. `FLOAT`   – every value is a finite number, possibly in scientific notation.
-/// 6. `DATETIME` – every value is `YYYY-MM-DD HH:MM:SS[.fff]` (space or `T` separator).
-/// 7. `TIMESTAMP WITH TIME ZONE` – as `DATETIME`, followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`.
-/// 8. `DATE`    – every value is `YYYY-MM-DD`, or every value is a date written as month, day
+/// 6. Formatted numbers – every value is a number with thousands separators, a currency symbol
+///    or a percent sign, such as `1,234.50`, `$1,234.50`, `(1,234.50)` (negative), `1.234,50 €`
+///    or `45%`. Whole numbers without a currency symbol or percent sign are `INTEGER` or
+///    `BIGINT`; others are `DECIMAL(p,s)`, with percentages stored as written (`45%` is 45).
+///    A column may mix plain and formatted numbers, but not two currencies, or currencies and
+///    percentages. When every value could have a decimal point or a decimal comma (`1,234`),
+///    the [`DecimalMark`] set with [`with_decimal_mark`](Self::with_decimal_mark) decides.
+/// 7. `DATETIME` – every value is `YYYY-MM-DD HH:MM:SS[.fff]` (space or `T` separator).
+/// 8. `TIMESTAMP WITH TIME ZONE` – as `DATETIME`, followed by `Z`, `±HH`, `±HHMM` or `±HH:MM`.
+/// 9. `DATE`    – every value is `YYYY-MM-DD`, or every value is a date written as month, day
 ///    and 4-digit year, or every value as day, month and year (`12/31/2024`, `31.12.2024`).
 ///    When both orders fit every value, the [`DateOrder`] set with
 ///    [`with_date_order`](Self::with_date_order) decides.
-/// 9. `TIME`    – every value is `H:MM` or `HH:MM`, optionally with `:SS[.fff]`.
-/// 10. `UUID`   – every value is a UUID in 8-4-4-4-12 hexadecimal form.
-/// 11. `JSON`   – every value is a JSON object or array.
-/// 12. `CHAR(n)` – every value has exactly `n` characters.
-/// 13. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
+/// 10. `TIME`    – every value is `H:MM` or `HH:MM`, optionally with `:SS[.fff]`.
+/// 11. `UUID`   – every value is a UUID in 8-4-4-4-12 hexadecimal form.
+/// 12. `JSON`   – every value is a JSON object or array.
+/// 13. `CHAR(n)` – every value has exactly `n` characters.
+/// 14. `VARCHAR(n)` – otherwise; `n` is the longest value in characters.
 ///
 /// Numbers with leading zeros (such as `007` or ZIP code `02134`) are never treated as numeric,
 /// since converting them would lose information. A column with no non-null values is
@@ -272,6 +291,15 @@ pub struct ColumnInferrer {
     non_null_count: u64,
     null_count: u64,
     date_order: DateOrder,
+    decimal_mark: DecimalMark,
+    /// Digits of formatted numbers read with each decimal mark, while that is a candidate.
+    point_shape: DecimalShape,
+    comma_shape: DecimalShape,
+    /// What surrounds the formatted numbers seen while either decimal mark is a candidate;
+    /// `None` before the first.
+    decoration: Option<Decoration>,
+    /// Report numeric columns as text, for columns whose name says they hold codes.
+    numbers_as_text: bool,
 }
 
 /// Largest precision accepted for `DECIMAL`; supported by every target dialect.
@@ -298,6 +326,13 @@ impl DecimalShape {
             exact: true,
             integer_digits: 0,
             fraction_digits: 0,
+        }
+    }
+
+    fn observe_digits(&mut self, integer_digits: usize, fraction_digits: usize) {
+        if self.exact {
+            self.integer_digits = self.integer_digits.max(integer_digits);
+            self.fraction_digits = self.fraction_digits.max(fraction_digits);
         }
     }
 
@@ -362,7 +397,28 @@ impl ColumnInferrer {
             non_null_count: 0,
             null_count: 0,
             date_order: DateOrder::MonthFirst,
+            decimal_mark: DecimalMark::Point,
+            point_shape: DecimalShape::new(),
+            comma_shape: DecimalShape::new(),
+            decoration: None,
+            numbers_as_text: false,
         }
+    }
+
+    /// Sets which decimal mark formatted numbers such as `1,234` are read with when every one
+    /// in the column could have either.
+    #[must_use]
+    pub const fn with_decimal_mark(mut self, mark: DecimalMark) -> Self {
+        self.decimal_mark = mark;
+        self
+    }
+
+    /// Sets whether a column whose values are all numbers is reported as text instead, as
+    /// suits ZIP codes and phone numbers; [`explain`](Self::explain) then says why.
+    #[must_use]
+    pub const fn with_numbers_as_text(mut self, numbers_as_text: bool) -> Self {
+        self.numbers_as_text = numbers_as_text;
+        self
     }
 
     /// Sets which order dates such as `01/02/2024`, valid either way round, are read in when
@@ -433,6 +489,10 @@ impl ColumnInferrer {
             }
         }
 
+        if t.0 & Candidates::FORMATTED != 0 {
+            self.observe_formatted(value, &mut failed);
+        }
+
         let checks: [(u16, Recognizer); 6] = [
             (Candidates::DATETIME, is_datetime),
             (Candidates::DATETIME_TZ, is_datetime_tz),
@@ -460,6 +520,57 @@ impl ColumnInferrer {
             self.record_mismatch(failed, value, row);
         }
         self.normalize();
+    }
+
+    /// Checks `value` as a formatted number with each decimal mark still tracked.
+    fn observe_formatted(&mut self, value: &str, failed: &mut u16) {
+        let t = self.tracked;
+        let (point, comma) = parse_plain(value).unwrap_or_else(|| {
+            let parse = |flag, mark| {
+                if t.has(flag) {
+                    parse_formatted(value, mark)
+                } else {
+                    None
+                }
+            };
+            (
+                parse(Candidates::FORMATTED_POINT, DecimalMark::Point),
+                parse(Candidates::FORMATTED_COMMA, DecimalMark::Comma),
+            )
+        });
+        let c = self.candidates;
+        let mut decoration = None;
+        for (flag, number, shape) in [
+            (Candidates::FORMATTED_POINT, point, &mut self.point_shape),
+            (Candidates::FORMATTED_COMMA, comma, &mut self.comma_shape),
+        ] {
+            if !t.has(flag) {
+                continue;
+            }
+            let Some(number) = number else {
+                *failed |= flag;
+                continue;
+            };
+            if c.has(flag) {
+                decoration = Some(number.decoration);
+                shape.observe_digits(number.integer_digits, number.fraction_digits);
+            }
+        }
+        if decoration.is_some() {
+            self.combine_decoration(decoration);
+        }
+    }
+
+    /// Adds formatted numbers decorated as `other` to those seen; a second currency, or a
+    /// currency and a percentage, rule formatted numbers out.
+    fn combine_decoration(&mut self, other: Option<Decoration>) {
+        match (self.decoration, other) {
+            (_, None) => {}
+            (None | Some(Decoration::Plain), _) => self.decoration = other,
+            (Some(_), Some(Decoration::Plain)) => {}
+            (Some(a), Some(b)) if a == b => {}
+            (Some(_), Some(_)) => self.candidates.clear(Candidates::FORMATTED),
+        }
     }
 
     /// Records that `value` does not match the types in `failed`.
@@ -517,6 +628,9 @@ impl ColumnInferrer {
         self.decimal = self.decimal.merge(other.decimal);
         self.max_abs_integer = self.max_abs_integer.max(other.max_abs_integer);
         self.boolean_words |= other.boolean_words;
+        self.point_shape = self.point_shape.merge(other.point_shape);
+        self.comma_shape = self.comma_shape.merge(other.comma_shape);
+        self.combine_decoration(other.decoration);
         self.normalize();
         self.non_null_count += other.non_null_count;
         self.null_count += other.null_count;
@@ -535,6 +649,15 @@ impl ColumnInferrer {
         }
         if !c.has(Candidates::BOOLEAN) {
             self.boolean_words = false;
+        }
+        if !c.has(Candidates::FORMATTED_POINT) {
+            self.point_shape = DecimalShape::new();
+        }
+        if !c.has(Candidates::FORMATTED_COMMA) {
+            self.comma_shape = DecimalShape::new();
+        }
+        if c.0 & Candidates::FORMATTED == 0 {
+            self.decoration = None;
         }
     }
 
@@ -563,6 +686,7 @@ impl ColumnInferrer {
                 sql_type: self.widen(strict.sql_type),
                 nullable: true,
                 date_format: strict.date_format,
+                decimal_mark: strict.decimal_mark,
             },
         }
     }
@@ -570,7 +694,14 @@ impl ColumnInferrer {
     fn widen(&self, sql_type: SqlType) -> SqlType {
         match sql_type {
             SqlType::Boolean if !self.boolean_words => SqlType::Integer,
-            SqlType::Integer if self.max_abs_integer > SMART_BIGINT_THRESHOLD => SqlType::BigInt,
+            SqlType::Integer
+                if self.max_abs_integer > SMART_BIGINT_THRESHOLD
+                    || self
+                        .formatted()
+                        .is_some_and(|(_, shape)| shape.integer_digits >= 9) =>
+            {
+                SqlType::BigInt
+            }
             SqlType::Char(n) | SqlType::Varchar(n) => SqlType::Varchar(smart_length(n)),
             SqlType::Decimal { precision, scale } => SqlType::Decimal {
                 precision: (precision + SMART_DECIMAL_HEADROOM)
@@ -583,8 +714,22 @@ impl ColumnInferrer {
 
     fn finish_strict(&self) -> InferredType {
         let nullable = self.null_count > 0 || self.non_null_count == 0;
+        let (mut sql_type, date_format, mut decimal_mark) = self.finish_type();
+        if self.kept_as_text() {
+            sql_type = self.text_type();
+            decimal_mark = None;
+        }
+        InferredType {
+            sql_type,
+            nullable,
+            date_format,
+            decimal_mark,
+        }
+    }
+
+    /// The strictest type, ignoring [`with_numbers_as_text`](Self::with_numbers_as_text).
+    fn finish_type(&self) -> (SqlType, Option<DateFormat>, Option<DecimalMark>) {
         let c = self.candidates;
-        let mut date_format = None;
         let sql_type = if self.non_null_count == 0 {
             SqlType::Varchar(0)
         } else if c.has(Candidates::BOOLEAN) {
@@ -595,29 +740,75 @@ impl ColumnInferrer {
             SqlType::BigInt
         } else if c.has(Candidates::FLOAT) {
             self.decimal.to_sql_type().unwrap_or(SqlType::Float)
+        } else if let Some((mark, shape)) = self.formatted() {
+            let plain = self.decoration == Some(Decoration::Plain);
+            let sql_type = match (
+                plain && shape.exact,
+                shape.fraction_digits,
+                shape.integer_digits,
+            ) {
+                (true, 0, 0..=9) => SqlType::Integer,
+                (true, 0, 10..=18) => SqlType::BigInt,
+                _ => shape.to_sql_type().unwrap_or(SqlType::Float),
+            };
+            return (sql_type, None, Some(mark));
         } else if c.has(Candidates::DATETIME) {
             SqlType::Datetime
         } else if c.has(Candidates::DATETIME_TZ) {
             SqlType::DatetimeTz
         } else if c.has(Candidates::DATE | Candidates::SLASH_DATE) {
-            date_format = Some(self.date_format());
-            SqlType::Date
+            return (SqlType::Date, Some(self.date_format()), None);
         } else if c.has(Candidates::TIME) {
             SqlType::Time
         } else if c.has(Candidates::UUID) {
             SqlType::Uuid
         } else if c.has(Candidates::JSON) {
             SqlType::Json
-        } else if let UniformLength::Exactly(n) = self.uniform_length {
+        } else {
+            self.text_type()
+        };
+        (sql_type, None, None)
+    }
+
+    fn text_type(&self) -> SqlType {
+        if let UniformLength::Exactly(n) = self.uniform_length {
             SqlType::Char(n)
         } else {
             SqlType::Varchar(self.max_len)
-        };
-        InferredType {
-            sql_type,
-            nullable,
-            date_format,
         }
+    }
+
+    /// Whether a numeric column is reported as text because of
+    /// [`with_numbers_as_text`](Self::with_numbers_as_text).
+    fn kept_as_text(&self) -> bool {
+        self.numbers_as_text
+            && matches!(
+                self.finish_type().0,
+                SqlType::Integer | SqlType::BigInt | SqlType::Float | SqlType::Decimal { .. }
+            )
+    }
+
+    /// For a column of formatted numbers that are not all plain numbers, the decimal mark they
+    /// are read with and their digits.
+    fn formatted(&self) -> Option<(DecimalMark, DecimalShape)> {
+        let c = self.candidates;
+        if c.0 & (Candidates::BOOLEAN | Candidates::NUMERIC) != 0 {
+            return None;
+        }
+        let mark = match (
+            c.has(Candidates::FORMATTED_POINT),
+            c.has(Candidates::FORMATTED_COMMA),
+        ) {
+            (true, true) => self.decimal_mark,
+            (true, false) => DecimalMark::Point,
+            (false, true) => DecimalMark::Comma,
+            (false, false) => return None,
+        };
+        let shape = match mark {
+            DecimalMark::Comma => self.comma_shape,
+            _ => self.point_shape,
+        };
+        Some((mark, shape))
     }
 
     /// The format of a column whose candidates include a date format.
@@ -646,6 +837,31 @@ impl ColumnInferrer {
     /// - When a date column's values could be read month-first or day-first, it says which
     ///   order was used.
     pub fn explain(&self) -> Option<String> {
+        if self.kept_as_text() {
+            return Some(
+                "its name suggests codes such as ZIP or phone numbers, so its numbers are kept \
+                 as text"
+                    .to_owned(),
+            );
+        }
+        if self.mixed_decorations() {
+            return Some(
+                "every value is a number, but they mix currencies, or currencies and \
+                 percentages, so the column is kept as text"
+                    .to_owned(),
+            );
+        }
+        let both_marks = self.candidates.0 & Candidates::FORMATTED == Candidates::FORMATTED;
+        if both_marks && self.finish_type().2.is_some() {
+            let (used, other) = match self.decimal_mark {
+                DecimalMark::Comma => ("comma", "point"),
+                _ => ("point", "comma"),
+            };
+            return Some(format!(
+                "every number could have a decimal point or a decimal comma; read with a decimal \
+                 {used}, not a decimal {other}"
+            ));
+        }
         match self.finish_strict().sql_type {
             SqlType::Char(_) | SqlType::Varchar(_) if self.non_null_count > 0 => {
                 self.explain_text()
@@ -663,6 +879,21 @@ impl ColumnInferrer {
             }
             _ => None,
         }
+    }
+
+    /// Whether every value is a formatted number with some decimal mark, but the column is not
+    /// one because they mix currencies, or currencies and percentages.
+    fn mixed_decorations(&self) -> bool {
+        self.non_null_count > 0
+            && self.candidates.0 & (Candidates::BOOLEAN | Candidates::NUMERIC) == 0
+            && [Candidates::FORMATTED_POINT, Candidates::FORMATTED_COMMA]
+                .iter()
+                .any(|&flag| {
+                    // Every other way out of the candidates records a mismatching value.
+                    self.tracked.has(flag)
+                        && !self.candidates.has(flag)
+                        && self.mismatches[flag.trailing_zeros() as usize].is_empty()
+                })
     }
 
     fn explain_text(&self) -> Option<String> {
@@ -997,6 +1228,128 @@ mod tests {
         );
         assert_eq!(format(&["2024-01-15"], MonthFirst).1, Some(DateFormat::Iso));
         assert_eq!(format(&["12"], MonthFirst).1, None);
+    }
+
+    fn formatted(values: &[&str], mark: DecimalMark) -> (SqlType, Option<DecimalMark>) {
+        let mut inf = ColumnInferrer::new().with_decimal_mark(mark);
+        for v in values {
+            inf.observe(v);
+        }
+        let t = inf.finish();
+        (t.sql_type, t.decimal_mark)
+    }
+
+    #[test]
+    fn formatted_numbers() {
+        use DecimalMark::{Comma, Point};
+        let decimal = |precision, scale| SqlType::Decimal { precision, scale };
+        assert_eq!(
+            formatted(&["$1,234.50", "$9.99", "($12,000.00)"], Point),
+            (decimal(7, 2), Some(Point))
+        );
+        assert_eq!(
+            formatted(&["1.234,50 €", "-9,99 €"], Point),
+            (decimal(6, 2), Some(Comma))
+        );
+        assert_eq!(
+            formatted(&["45%", "-3.5%", "100%"], Point),
+            (decimal(4, 1), Some(Point))
+        );
+        // Whole numbers without a symbol stay integers, sized by their digits.
+        assert_eq!(
+            formatted(&["1,234,567", "12"], Point),
+            (SqlType::Integer, Some(Point))
+        );
+        assert_eq!(
+            formatted(&["1,234,567,890", "12"], Point),
+            (SqlType::BigInt, Some(Point))
+        );
+        // Currency amounts are exact decimals even when whole.
+        assert_eq!(
+            formatted(&["$5", "$12"], Point),
+            (decimal(2, 0), Some(Point))
+        );
+        // Plain numbers keep their plain types and need no unformatting.
+        assert_eq!(formatted(&["1234", "5"], Point), (SqlType::Integer, None));
+        assert_eq!(formatted(&["1.5", "2.25"], Comma), (decimal(3, 2), None));
+        // Plain numbers may mix with formatted ones.
+        assert_eq!(
+            formatted(&["999", "1,000"], Point),
+            (SqlType::Integer, Some(Point))
+        );
+    }
+
+    #[test]
+    fn ambiguous_decimal_marks_follow_the_preference() {
+        use DecimalMark::{Comma, Point};
+        let values = ["1,234", "5,678"];
+        assert_eq!(formatted(&values, Point), (SqlType::Integer, Some(Point)));
+        assert_eq!(
+            formatted(&values, Comma),
+            (
+                SqlType::Decimal {
+                    precision: 4,
+                    scale: 3
+                },
+                Some(Comma)
+            )
+        );
+        // `1,234.5` only fits a decimal point, so the preference does not matter.
+        assert_eq!(formatted(&["1,234", "1,234.5"], Comma).1, Some(Point));
+        assert_eq!(
+            explain(&["1,234", "5,678"]).as_deref(),
+            Some(
+                "every number could have a decimal point or a decimal comma; read with a \
+                 decimal point, not a decimal comma"
+            )
+        );
+        assert_eq!(explain(&["1,234", "1,234.5"]), None);
+    }
+
+    #[test]
+    fn mixed_currencies_are_text() {
+        for values in [&["$5", "€5"][..], &["$5", "5%"], &["12%", "1,234", "$5"]] {
+            assert!(
+                matches!(
+                    formatted(values, DecimalMark::Point).0,
+                    SqlType::Char(_) | SqlType::Varchar(_)
+                ),
+                "{values:?}"
+            );
+            assert_eq!(
+                explain(values).as_deref(),
+                Some(
+                    "every value is a number, but they mix currencies, or currencies and \
+                     percentages, so the column is kept as text"
+                ),
+                "{values:?}"
+            );
+        }
+        // Not every value is a number: the usual explanation.
+        assert!(
+            explain(&["$5", "$6", "$7", "n/a dollars"])
+                .unwrap()
+                .contains("is not a number")
+        );
+    }
+
+    #[test]
+    fn numbers_as_text() {
+        let finish = |values: &[&str]| {
+            let mut inf = ColumnInferrer::new().with_numbers_as_text(true);
+            for v in values {
+                inf.observe(v);
+            }
+            (inf.finish().sql_type, inf.explain())
+        };
+        let (sql_type, note) = finish(&["10001", "94105"]);
+        assert_eq!(sql_type, SqlType::Char(5));
+        assert!(note.unwrap().contains("its name suggests codes"));
+        assert_eq!(finish(&["5551234", "555123"]).0, SqlType::Varchar(7));
+        // Only numbers are affected.
+        assert_eq!(finish(&["2024-01-15"]), (SqlType::Date, None));
+        assert_eq!(finish(&["true", "false"]), (SqlType::Boolean, None));
+        assert_eq!(finish(&["abc"]), (SqlType::Char(3), None));
     }
 
     fn explain(values: &[&str]) -> Option<String> {
