@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Changed
 - **`NULL`, `null`, `Null`, `N/A`, `n/a`, `#N/A`, `NaN` and `nan` are now null by default**, as
   empty fields are. `--no-default-nulls` (`InferenceOptions::default_null_values`,
@@ -126,5 +128,6 @@ First release on crates.io and PyPI.
 
 - Initial release.
 
-[Unreleased]: https://github.com/claytomode/csv-sql-inference/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/claytomode/csv-sql-inference/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/claytomode/csv-sql-inference/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/claytomode/csv-sql-inference/releases/tag/v0.2.0
