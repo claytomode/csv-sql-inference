@@ -215,6 +215,32 @@ Behaviour observed with pandas 3.1, csvkit 2.2, DuckDB 2.0 and sqlite-utils 4.4,
 options and PostgreSQL types where the tool supports them (pandas without a database connection and
 sqlite-utils produce SQLite types).
 
+### Speed and memory
+
+![Bar charts of time and peak memory to infer a schema from a 2-million-row CSV. Reading every row: csv-sql-inference 0.31 s and 13 MiB, qsv 0.49 s, Polars 0.77 s, pandas 0.86 s, DuckDB 2.19 s, sqlite-utils 33 s, csvkit 405 s and 3.3 GiB. Sampling: csv-sql-inference 0.01 s on 20,480 rows, Polars 0.08 s on 100 rows, DuckDB 0.11 s, pandas 0.16 s, qsv sniff 0.17 s.](https://raw.githubusercontent.com/claytomode/csv-sql-inference/main/benchmarks/benchmark.svg)
+
+Reading every row, csv-sql-inference infers the schema of a 2-million-row, 241 MB CSV in 0.31 s
+with 13 MiB of memory: faster than qsv, Polars, pandas and DuckDB, and with less memory than any of
+them, because it streams the file instead of loading it. DuckDB and Polars sample by default
+(20,480 and 100 rows); they are compared both ways, and `--max-rows` samples here too.
+
+The file is synthetic orders data with 11 columns: integers, a column of integers that is half
+blank, decimals with 2 and 4 places, `true`/`false`, dates, timestamps with blanks, ZIP codes with
+leading zeros, UUIDs with and without dashes, and free text with blanks and quoted commas. To
+reproduce the numbers on your machine:
+
+```bash
+cargo build --release
+python benchmarks/generate.py 2000000 orders.csv
+pip install duckdb polars pandas sqlite-utils csvkit   # and qsv on PATH
+rm benchmarks/results.csv                              # run.py appends to it
+python benchmarks/run.py orders.csv --runs 10 --slow-runs 1
+python benchmarks/chart.py                             # redraws benchmarks/benchmark.svg
+```
+
+`--slow-runs 1` times sqlite-utils and csvkit once each, since they take about 30 s and 7 minutes a
+run; the chart above used 10 runs of sqlite-utils.
+
 ## Type inference rules
 
 Every non-null value in a column must match a type for the column to get it. Types are tried from

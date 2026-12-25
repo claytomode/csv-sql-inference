@@ -9,7 +9,7 @@ repository = "https://github.com/claytomode/csv-sql-inference"
 readme = "README.md"
 keywords = ["csv", "sql", "schema", "ddl", "sqlmodel"]
 categories = ["command-line-utilities", "database", "parsing"]
-exclude = ["/.github", "/fuzz", "/python", "/pyproject.toml", "/deny.toml"]
+exclude = ["/.github", "/benchmarks", "/fuzz", "/python", "/pyproject.toml", "/deny.toml"]
 
 [dependencies]
 anyhow = { version = "1.0.98", optional = true }
