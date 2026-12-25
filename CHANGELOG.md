@@ -25,6 +25,11 @@ All notable changes to this project are documented here. The format follows
   type, a note names them and their rows, for example `"invalid-date" (row 3) is not a date; the
   other 3 values are`. The CLI prints notes to stderr (`--quiet` hides them); the library has
   `Column::note` and `ColumnInferrer::explain`, Python `Column.note`.
+- The Python package now includes the command-line tool, so `uvx csv-sql-inference data.csv`,
+  `uv tool install csv-sql-inference` and `pipx install csv-sql-inference` work without Rust.
+  `python -m csv_sql_inference` runs it too.
+- The command-line tool is now the library's `cli` module, behind a `cli` feature that is on by
+  default; library users can drop `anyhow` and `clap` with `default-features = false`.
 - `DEFAULT_NULL_VALUES`, `InferenceOptions::is_null` and `ColumnInferrer::observe_in_row` in the
   library; `DEFAULT_NULL_VALUES` in Python.
 

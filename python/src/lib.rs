@@ -424,10 +424,19 @@ fn infer_schema(
     Ok(Schema { inner })
 }
 
+/// Runs the command-line tool with `argv` (program name first) and returns its exit status.
+///
+/// The GIL is released while it runs; it reads and writes the process's standard streams.
+#[pyfunction(name = "_cli")]
+fn cli(py: Python<'_>, argv: Vec<String>) -> u8 {
+    py.detach(|| core::cli::run(argv))
+}
+
 /// Python bindings for `csv-sql-inference`.
 #[pymodule(name = "_core")]
 fn core_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(infer_schema, m)?)?;
+    m.add_function(wrap_pyfunction!(cli, m)?)?;
     m.add_class::<Schema>()?;
     m.add_class::<Column>()?;
     m.add(

@@ -44,6 +44,9 @@ classifiers = [
 ]
 dynamic = ["version"]
 
+[project.scripts]
+csv-sql-inference = "csv_sql_inference.__main__:main"
+
 [project.optional-dependencies]
 sqlalchemy = ["sqlalchemy>=2.0"]
 
