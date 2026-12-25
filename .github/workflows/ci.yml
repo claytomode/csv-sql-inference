@@ -71,7 +71,11 @@ jobs:
       matrix:
         # GitHub's macOS runners are often unavailable for long stretches, so macOS runs only
         # on pushes to main, the weekly run and releases instead of blocking pull requests.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
+        # It runs on Intel: macos-latest is Apple Silicon, whose runners have been short of
+        # capacity since late 2026 and abandon queued jobs after about 15 minutes (see
+        # https://github.com/orgs/community/discussions/211885). The release workflow
+        # builds on Intel for the same reason.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
