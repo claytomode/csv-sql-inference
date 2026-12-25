@@ -17,6 +17,7 @@
 pub mod cli;
 mod error;
 mod inference;
+mod number;
 mod python;
 mod schema;
 mod sql;
@@ -26,6 +27,7 @@ pub use error::{Error, Result};
 pub use inference::{
     ColumnInferrer, DateFormat, DateOrder, InferredType, Mode, SqlType, infer_sql_type,
 };
+pub use number::DecimalMark;
 pub use python::{PkStrategy, generate_sqlmodel};
 pub use schema::{
     Column, DEFAULT_NULL_VALUES, InferenceOptions, Schema, infer_schema, infer_schema_with,

@@ -312,3 +312,44 @@ fn new_types_and_date_order() {
              month/day/year; read as day/month/year",
         ));
 }
+
+#[test]
+fn quiet_hides_sampling_and_primary_key_notes() {
+    cmd()
+        .args(["-", "--max-rows", "2", "--pk-column", "auto", "--quiet"])
+        .write_stdin("id,n\n1,1\n2,2\n3,not a number\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("PRIMARY KEY"))
+        .stderr("");
+}
+
+#[test]
+fn formatted_numbers_decimal_comma_and_name_hints() {
+    let csv = "price,share,amount,zip\n\
+               \"$1,234.50\",45%,\"1,234\",10001\n\
+               $9.99,-3.5%,\"5,678\",94105\n";
+    cmd()
+        .args(["-", "--quiet"])
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stdout(
+            "CREATE TABLE \"my_table\" (\n  \
+               \"price\" DECIMAL(6,2) NOT NULL,\n  \
+               \"share\" DECIMAL(3,1) NOT NULL,\n  \
+               \"amount\" INTEGER NOT NULL,\n  \
+               \"zip\" CHAR(5) NOT NULL\n);\n",
+        );
+    cmd()
+        .args(["-", "--decimal-comma", "--no-name-hints"])
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"amount\" DECIMAL(4,3) NOT NULL"))
+        .stdout(predicate::str::contains("\"zip\" INTEGER NOT NULL"))
+        .stderr(predicate::str::contains(
+            "note: column \"amount\" is DECIMAL(4,3): every number could have a decimal point \
+             or a decimal comma; read with a decimal comma, not a decimal point",
+        ));
+}

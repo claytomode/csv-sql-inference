@@ -9,6 +9,7 @@ use rayon::prelude::*;
 
 use crate::error::{Error, Result};
 use crate::inference::{ColumnInferrer, DateFormat, DateOrder, InferredType, Mode, SqlType};
+use crate::number::DecimalMark;
 use crate::python::PkStrategy;
 
 /// Number of records buffered before they are inferred in parallel.
@@ -67,6 +68,15 @@ pub struct InferenceOptions {
     /// Which number comes first in dates such as `01/02/2024` when every date in a column could
     /// be read either way. Defaults to [`DateOrder::MonthFirst`].
     pub date_order: DateOrder,
+    /// Which decimal mark formatted numbers such as `1,234` are read with when every number in
+    /// a column could have either. Defaults to [`DecimalMark::Point`]; numbers that can only be
+    /// read one way, such as `1.234,50`, are read that way regardless.
+    pub decimal_mark: DecimalMark,
+    /// Keep numeric columns as text when their name says they hold codes rather than
+    /// quantities: names containing `zip`, `postcode`, `postal`, `phone`, `fax`, `ssn`, `isbn`,
+    /// `ean`, `upc`, `barcode` or `iban`, and names that are just `tel`, `mobile` or `cell`
+    /// (optionally followed by `number` or `no`). On by default.
+    pub name_hints: bool,
     /// Check which columns are unique, filling in [`Column::unique`]. Off by default because it
     /// makes inference noticeably slower.
     pub track_uniqueness: bool,
@@ -86,6 +96,8 @@ impl Default for InferenceOptions {
             null_values: Vec::new(),
             default_null_values: true,
             date_order: DateOrder::MonthFirst,
+            decimal_mark: DecimalMark::Point,
+            name_hints: true,
             track_uniqueness: false,
             max_rows: None,
         }
@@ -164,6 +176,21 @@ impl InferenceOptions {
         self
     }
 
+    /// Sets which decimal mark ambiguous formatted numbers such as `1,234` are read with.
+    #[must_use]
+    pub fn with_decimal_mark(mut self, mark: DecimalMark) -> Self {
+        self.decimal_mark = mark;
+        self
+    }
+
+    /// Sets whether numeric columns named like codes (`zip`, `phone`, ...) are kept as text.
+    /// See [`InferenceOptions::name_hints`].
+    #[must_use]
+    pub fn with_name_hints(mut self, enabled: bool) -> Self {
+        self.name_hints = enabled;
+        self
+    }
+
     /// Whether `value` is read as `NULL` with these options.
     pub fn is_null(&self, value: &str) -> bool {
         value.is_empty()
@@ -211,8 +238,13 @@ pub struct Column {
     pub unique: Option<bool>,
     /// For a [`SqlType::Date`] column, how its values are written; `None` for other types.
     pub date_format: Option<DateFormat>,
+    /// For a numeric column whose values have thousands separators, a currency symbol or a
+    /// percent sign, the decimal mark they use (see [`InferredType::decimal_mark`]); `None`
+    /// otherwise. Such values must have their symbols and separators removed before loading.
+    pub decimal_mark: Option<DecimalMark>,
     /// Why the column got a type that may be unexpected, if it did: the few values that kept it
-    /// from a stricter type, or which order ambiguous dates were read in. See
+    /// from a stricter type, which order ambiguous dates were read in, or that its name kept it
+    /// as text. See
     /// [`ColumnInferrer::explain`].
     pub note: Option<String>,
 }
@@ -351,7 +383,9 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
         null_values.extend(DEFAULT_NULL_VALUES);
     }
     let is_null = |v: &str| v.is_empty() || null_values.contains(v);
-    let new_inferrer = ColumnInferrer::new().with_date_order(options.date_order);
+    let new_inferrer = ColumnInferrer::new()
+        .with_date_order(options.date_order)
+        .with_decimal_mark(options.decimal_mark);
 
     let width = headers.len();
     let mut inferrers = vec![new_inferrer.clone(); width];
@@ -402,12 +436,14 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
     let names = normalize_names(&headers);
     let columns = names
         .into_iter()
-        .zip(inferrers.iter().zip(&uniqueness))
+        .zip(inferrers.into_iter().zip(&uniqueness))
         .map(|(name, (inferrer, uniqueness))| {
+            let inferrer = inferrer.with_numbers_as_text(options.name_hints && names_a_code(&name));
             let InferredType {
                 mut sql_type,
                 nullable,
                 date_format,
+                decimal_mark,
                 ..
             } = inferrer.finish_with(options.mode);
             if options.prefer_float && matches!(sql_type, SqlType::Decimal { .. }) {
@@ -420,6 +456,7 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
                 null_count: inferrer.null_count(),
                 unique: uniqueness.result(),
                 date_format,
+                decimal_mark,
                 note: inferrer.explain(),
             }
         })
@@ -430,6 +467,39 @@ pub fn infer_schema_with<R: Read>(reader: R, options: &InferenceOptions) -> Resu
         row_count,
         sampled,
     })
+}
+
+/// Whether a column name says it holds codes made of digits, such as ZIP or phone numbers,
+/// rather than quantities. See [`InferenceOptions::name_hints`].
+fn names_a_code(name: &str) -> bool {
+    const CODES: &[&str] = &[
+        "zip",
+        "zipcode",
+        "postcode",
+        "postal",
+        "postalcode",
+        "phone",
+        "phonenumber",
+        "telephone",
+        "fax",
+        "ssn",
+        "isbn",
+        "ean",
+        "upc",
+        "barcode",
+        "iban",
+    ];
+    const PHONES: &[&str] = &["tel", "mobile", "cell"];
+    const NUMBER: &[&str] = &["number", "no", "num", "nr"];
+    let words = name_words(name);
+    if words.iter().any(|w| CODES.contains(&w.as_str())) {
+        return true;
+    }
+    match words.as_slice() {
+        [word] => PHONES.contains(&word.as_str()),
+        [word, suffix] => PHONES.contains(&word.as_str()) && NUMBER.contains(&suffix.as_str()),
+        _ => false,
+    }
 }
 
 /// Infers each column of a batch of records in parallel; `first_row` is the data row number of
@@ -748,6 +818,59 @@ mod tests {
         );
         let day_first = column(InferenceOptions::new().with_date_order(DateOrder::DayFirst));
         assert_eq!(day_first.date_format, Some(DateFormat::DayFirst));
+    }
+
+    #[test]
+    fn name_hints_keep_codes_as_text() {
+        let csv = "zip,shipping_zip_code,PhoneNumber,cell,cell_count,zipped,mobile_users\n\
+                   10001,94105,5551234,5559876,3,1,7\n";
+        let types = |options: InferenceOptions| {
+            infer_schema_with(csv.as_bytes(), &options).unwrap().types()
+        };
+        assert_eq!(
+            types(InferenceOptions::new()),
+            [
+                SqlType::Char(5),
+                SqlType::Char(5),
+                SqlType::Char(7),
+                SqlType::Char(7),
+                SqlType::Integer,
+                SqlType::Boolean,
+                SqlType::Integer,
+            ]
+        );
+        assert_eq!(
+            types(InferenceOptions::new().with_name_hints(false))[..4],
+            [SqlType::Integer; 4]
+        );
+    }
+
+    #[test]
+    fn decimal_mark_option() {
+        let csv = "amount,price\n\"1,234\",\"$1,234.50\"\n\"5,678\",$9.99\n";
+        let schema = |mark| {
+            infer_schema_with(
+                csv.as_bytes(),
+                &InferenceOptions::new().with_decimal_mark(mark),
+            )
+            .unwrap()
+        };
+        let point = schema(DecimalMark::Point);
+        assert_eq!(point.columns[0].sql_type, SqlType::Integer);
+        assert_eq!(point.columns[0].decimal_mark, Some(DecimalMark::Point));
+        assert!(point.columns[0].note.is_some());
+        let comma = schema(DecimalMark::Comma);
+        assert_eq!(
+            comma.columns[0].sql_type,
+            SqlType::Decimal {
+                precision: 4,
+                scale: 3
+            }
+        );
+        assert_eq!(comma.columns[0].decimal_mark, Some(DecimalMark::Comma));
+        // Only a decimal point fits `$1,234.50`.
+        assert_eq!(comma.columns[1].decimal_mark, Some(DecimalMark::Point));
+        assert_eq!(comma.columns[1].note, None);
     }
 
     #[test]

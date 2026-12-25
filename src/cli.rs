@@ -9,7 +9,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::{
-    DateOrder, Dialect, InferenceOptions, Mode, PkStrategy, Schema, generate_sql_with,
+    DateOrder, DecimalMark, Dialect, InferenceOptions, Mode, PkStrategy, Schema, generate_sql_with,
     generate_sqlmodel, infer_schema_with,
 };
 use anyhow::{Context, Result};
@@ -60,7 +60,20 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = DateOrderArg::Mdy)]
     date_order: DateOrderArg,
 
-    /// Don't print notes explaining unexpected column types.
+    /// Read numbers such as 1,234 with a decimal comma (1.234) rather than a decimal point
+    /// (1234) when every number in a column could be read either way. Numbers that can only be
+    /// read one way, such as 1.234,50 or 1,234.50, are read that way regardless.
+    #[arg(long)]
+    decimal_comma: bool,
+
+    /// Don't keep numeric columns as text because of their names. By default, columns whose
+    /// names suggest codes, such as zip, postcode, phone or iban, are kept as text even when
+    /// every value is a number.
+    #[arg(long)]
+    no_name_hints: bool,
+
+    /// Don't print notes: why columns got unexpected types, that only part of the input was
+    /// read, or which column was picked as the primary key.
     #[arg(short, long)]
     quiet: bool,
 
@@ -172,16 +185,17 @@ fn is_stdin(path: &Path) -> bool {
     path.as_os_str() == "-"
 }
 
-/// Prints notes about unexpected column types (unless `quiet`) and about sampling to stderr.
+/// Prints notes about unexpected column types and about sampling to stderr, unless `quiet`.
 fn print_notes(schema: &Schema, quiet: bool) {
-    if !quiet {
-        for column in &schema.columns {
-            if let Some(note) = &column.note {
-                eprintln!(
-                    "note: column {:?} is {}: {note}",
-                    column.name, column.sql_type
-                );
-            }
+    if quiet {
+        return;
+    }
+    for column in &schema.columns {
+        if let Some(note) = &column.note {
+            eprintln!(
+                "note: column {:?} is {}: {note}",
+                column.name, column.sql_type
+            );
         }
     }
     if schema.sampled {
@@ -211,6 +225,12 @@ fn execute(cli: Cli) -> Result<()> {
         .with_null_values(cli.null_values)
         .with_default_null_values(!cli.no_default_nulls)
         .with_date_order(cli.date_order.into())
+        .with_decimal_mark(if cli.decimal_comma {
+            DecimalMark::Comma
+        } else {
+            DecimalMark::Point
+        })
+        .with_name_hints(!cli.no_name_hints)
         .with_max_rows(cli.max_rows)
         // Uniqueness is only needed to pick a key (`--pk-column auto`) or to suggest one in the
         // Python output's TODO comment.
@@ -254,10 +274,12 @@ fn execute(cli: Cli) -> Result<()> {
                 } else {
                     ""
                 };
-                eprintln!(
-                    "note: using {:?} as the primary key (unique and never empty{scope})",
-                    suggested.name
-                );
+                if !cli.quiet {
+                    eprintln!(
+                        "note: using {:?} as the primary key (unique and never empty{scope})",
+                        suggested.name
+                    );
+                }
                 PkStrategy::ExistingColumn(suggested.name.clone())
             } else {
                 eprintln!(

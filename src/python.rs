@@ -345,6 +345,7 @@ mod tests {
                     null_count: u64::from(nullable),
                     unique: None,
                     date_format: None,
+                    decimal_mark: None,
                     note: None,
                 })
                 .collect(),

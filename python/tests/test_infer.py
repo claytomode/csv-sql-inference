@@ -135,6 +135,34 @@ def test_new_types_and_date_formats() -> None:
     assert schema["at"].sql_type_for("mysql") == "TIME(6)"
 
 
+def test_formatted_numbers_and_decimal_marks() -> None:
+    data = (
+        'price,eu,share,amount,plain\n"$1,234.50","1.234,50 €",45%,"1,234",7\n'
+        '$9.99,"-9,99 €",-3.5%,"5,678",8\n'
+    ).encode()
+    schema = infer_schema(data)
+    assert [c.sql_type for c in schema] == [
+        "DECIMAL(6,2)",
+        "DECIMAL(6,2)",
+        "DECIMAL(3,1)",
+        "INTEGER",
+        "INTEGER",
+    ]
+    assert [c.decimal_mark for c in schema] == [".", ",", ".", ".", None]
+    assert schema["amount"].note is not None
+    comma = infer_schema(data, decimal_mark=",")["amount"]
+    assert (comma.sql_type, comma.decimal_mark) == ("DECIMAL(4,3)", ",")
+
+
+def test_name_hints() -> None:
+    data = b"zip,phone_number,cell_count\n10001,5551234,3\n"
+    assert [c.kind for c in infer_schema(data)] == ["char", "char", "integer"]
+    note = infer_schema(data)["zip"].note
+    assert note is not None
+    assert "its name suggests codes" in note
+    assert [c.kind for c in infer_schema(data, name_hints=False)] == ["integer"] * 3
+
+
 def test_notes() -> None:
     schema = infer_schema(b"day,n\n2024-01-01,1\n2024-01-02,2\noops,3\n2024-01-04,4\n")
     assert schema["day"].note == '"oops" (row 3) is not a date; the other 3 values are'
@@ -151,6 +179,8 @@ def test_invalid_options() -> None:
         infer_schema(CSV, mode="loose")
     with pytest.raises(ValueError, match="unknown date order"):
         infer_schema(CSV, date_order="ymd")
+    with pytest.raises(ValueError, match="unknown decimal mark"):
+        infer_schema(CSV, decimal_mark=" ")
 
 
 def test_max_rows() -> None:

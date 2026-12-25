@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Formatted numbers:** values with thousands separators, currency symbols, percent signs or
+  parentheses for negatives, such as `1,234`, `$1,234.50`, `(1,234.50)`, `1.234,50 €` and `45%`,
+  are now numbers instead of text: `INTEGER` or `BIGINT` for whole numbers without a symbol,
+  `DECIMAL(p,s)` otherwise, with percentages stored as written. When every number could have
+  either decimal mark (`1,234`), a decimal point is assumed and a note says so; `--decimal-comma`
+  (`InferenceOptions::decimal_mark`, `decimal_mark=","` in Python) assumes a decimal comma.
+  `Column::decimal_mark` says which mark a column uses, and the SQLAlchemy loader strips the
+  symbols and separators before inserting.
+- **Name hints:** numeric columns whose names suggest codes, such as `zip`, `postal_code`,
+  `phone_number` or `iban`, are kept as text, with a note saying why. `--no-name-hints`
+  (`InferenceOptions::name_hints`, `name_hints=False`) turns this off.
+- A note explains when a column of numbers is text because it mixes currencies, or currencies
+  and percentages.
+
+### Changed
+- `--quiet` also hides the notes about reading only the first `--max-rows` rows and about the
+  primary key `--pk-column auto` picked. Warnings still print.
+
 ## [0.3.0] - 2026-12-25
 
 ### Changed
