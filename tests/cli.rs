@@ -325,6 +325,92 @@ fn quiet_hides_sampling_and_primary_key_notes() {
 }
 
 #[test]
+fn every_dialect_is_selectable() {
+    for (dialect, column) in [
+        ("generic", "\"at\" DATETIME NOT NULL"),
+        ("postgres", "\"at\" TIMESTAMP NOT NULL"),
+        ("mysql", "`at` DATETIME(6) NOT NULL"),
+        ("sqlite", "\"at\" TEXT NOT NULL"),
+        ("sqlserver", "[at] DATETIME2 NOT NULL"),
+    ] {
+        cmd()
+            .args(["-", "--dialect", dialect])
+            .write_stdin("at\n2024-01-01 00:00:00\n")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(column));
+    }
+}
+
+#[test]
+fn delimiter_option() {
+    cmd()
+        .args(["-", "--delimiter", ";"])
+        .write_stdin("a;b\n5;x,y\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"a\" INTEGER NOT NULL"))
+        .stdout(predicate::str::contains("\"b\" CHAR(3) NOT NULL"));
+    cmd()
+        .args(["-", "--delimiter", "ab"])
+        .write_stdin("a\n1\n")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("single ASCII character"));
+}
+
+#[test]
+fn trim_is_opt_in() {
+    let csv = "n\n 42 \n7\n";
+    cmd()
+        .args(["-", "--quiet"])
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"n\" VARCHAR(4) NOT NULL"));
+    cmd()
+        .args(["-", "--trim"])
+        .write_stdin(csv)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"n\" INTEGER NOT NULL"));
+}
+
+#[test]
+fn a_column_named_auto_is_used_as_the_primary_key() {
+    cmd()
+        .args(["-", "--pk-column", "auto"])
+        .write_stdin("id,auto\n1,5\n2,6\n")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("PRIMARY KEY (\"auto\")"))
+        .stderr("");
+}
+
+#[test]
+fn conflicting_primary_key_options_fail() {
+    cmd()
+        .args(["-", "--pk-column", "a", "--pk-create", "b"])
+        .write_stdin("a\n1\n")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cannot be used with"));
+}
+
+#[test]
+fn unwritable_output_fails_with_message() {
+    let dir = TempDir::new().unwrap();
+    cmd()
+        .args(["-", "--output"])
+        .arg(dir.path().join("missing").join("out.sql"))
+        .write_stdin("a\n1\n")
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::starts_with("error: failed to write"));
+}
+
+#[test]
 fn formatted_numbers_decimal_comma_and_name_hints() {
     let csv = "price,share,amount,zip\n\
                \"$1,234.50\",45%,\"1,234\",10001\n\

@@ -11,11 +11,16 @@ pytest.importorskip("sqlalchemy")
 
 import sqlalchemy as sa
 from csv_sql_inference import (
+    CsvSqlInferenceError,
     PrimaryKeyError,
     infer_schema,
 )
 from csv_sql_inference.sqlalchemy import (
+    _boolean,
+    _date_parser,
     _datetime,
+    _decimal,
+    _read_rows,
     _time,
     _unformatter,
     load_csv,
@@ -290,6 +295,49 @@ def test_unformatter_rejects_what_is_not_a_number() -> None:
     for text in ["abc", "$", "1-2", "12 kg"]:
         with pytest.raises(ValueError, match="not a number"):
             unformat(text)
+
+
+def test_delimiter_and_quote_reach_both_parsers(tmp_path: Path, engine: sa.Engine) -> None:
+    path = tmp_path / "quoted.csv"
+    path.write_text("id;label\n1;'x;y'\n2;'it''s'\n", encoding="utf-8")
+    table = load_csv(engine, path, "quoted", primary_key="id", delimiter=";", quote="'")
+    with engine.connect() as conn:
+        labels = conn.scalars(sa.select(table.c.label).order_by(table.c.id)).all()
+    assert labels == ["x;y", "it's"]
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        ("n,d\n1,2024-01-01\noops,2024-01-02\n", r"line 3, column 'n': cannot convert 'oops'"),
+        ("n,d\n1,2024-13-01\n", r"line 2, column 'd': cannot convert '2024-13-01' to DATE"),
+        ("n,d\n1\n", r"line 2: expected 2 fields, found 1"),
+    ],
+)
+def test_rows_that_no_longer_match_the_schema_are_reported(
+    tmp_path: Path, contents: str, message: str
+) -> None:
+    """The file is read twice, so it can change between inference and loading."""
+    schema = infer_schema(b"n,d\n5,2024-01-01\n")
+    path = tmp_path / "changed.csv"
+    path.write_text(contents, encoding="utf-8")
+    rows = _read_rows(path, schema, "utf-8", ",", '"', False, frozenset())
+    with pytest.raises(CsvSqlInferenceError, match=message):
+        list(rows)
+
+
+def test_parsers_reject_other_values() -> None:
+    with pytest.raises(ValueError, match="not a finite number"):
+        _decimal("NaN")
+    with pytest.raises(ValueError, match="not a boolean"):
+        _boolean("maybe")
+    with pytest.raises(ValueError, match="not a timestamp"):
+        _datetime("2024-01-02")
+    parse_date = _date_parser("dmy")
+    assert parse_date("31.12.2024") == date(2024, 12, 31)
+    for text in ["2024-12-31", "31/12-2024"]:
+        with pytest.raises(ValueError, match="not a date"):
+            parse_date(text)
 
 
 def test_time_parser() -> None:
