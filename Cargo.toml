@@ -12,7 +12,6 @@ categories = ["command-line-utilities", "database", "parsing"]
 exclude = [
     "/.github",
     "/AGENTS.md",
-    "/CODE_OF_CONDUCT.md",
     "/CONTRIBUTING.md",
     "/RELEASING.md",
     "/SECURITY.md",

@@ -10,7 +10,7 @@ are all welcome, and you don't need to know both Rust and Python to contribute.
   the behaviour before you spend time on it.
 - **Security problem?** Follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
-Everyone taking part is expected to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Be kind and assume good intent; maintainers may remove comments or block people who aren't.
 Contributions are released under the project's [MIT license](LICENSE).
 
 ## Making a change
