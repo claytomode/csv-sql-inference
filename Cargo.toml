@@ -9,7 +9,19 @@ repository = "https://github.com/claytomode/csv-sql-inference"
 readme = "README.md"
 keywords = ["csv", "sql", "schema", "ddl", "sqlmodel"]
 categories = ["command-line-utilities", "database", "parsing"]
-exclude = ["/.github", "/benchmarks", "/fuzz", "/python", "/pyproject.toml", "/deny.toml"]
+exclude = [
+    "/.github",
+    "/AGENTS.md",
+    "/CODE_OF_CONDUCT.md",
+    "/CONTRIBUTING.md",
+    "/RELEASING.md",
+    "/SECURITY.md",
+    "/benchmarks",
+    "/deny.toml",
+    "/fuzz",
+    "/pyproject.toml",
+    "/python",
+]
 
 [dependencies]
 anyhow = { version = "1.0.98", optional = true }
@@ -55,7 +67,7 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 
 [workspace]
-# The Python bindings build only with maturin (see python/README.md); plain `cargo` commands at
+# The Python bindings build only with maturin (see CONTRIBUTING.md); plain `cargo` commands at
 # the root work on the core crate alone.
 members = [".", "python"]
 default-members = ["."]

@@ -1,0 +1,28 @@
+name: Feature request
+description: A new type, format, dialect or option
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem, and what you do about it today.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: Some CSV and the output you would like, if that applies.
+      render: text
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could it work?
+      description: Optional. Mention values that could be misread if this were the default.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to work on this
